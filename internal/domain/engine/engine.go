@@ -27,6 +27,41 @@ func NewSimpleEngine(dr design.Repository, sr scenario.Repository) *SimpleEngine
 	}
 }
 
+// regionLatencyMatrix 定義不同地域間的基礎延遲 (ms)
+var regionLatencyMatrix = map[string]map[string]float64{
+	"us-east": {
+		"us-east":      2.0,   // 同區域
+		"ap-northeast": 150.0, // 跨大西洋/太平洋
+		"eu-west":      70.0,
+	},
+	"ap-northeast": {
+		"ap-northeast": 2.0,
+		"us-east":      150.0,
+		"eu-west":      220.0,
+	},
+	"eu-west": {
+		"eu-west":      2.0,
+		"us-east":      70.0,
+		"ap-northeast": 220.0,
+	},
+}
+
+// getLatencyBetweenRegions 計算兩個地域間的網路延遲
+func getLatencyBetweenRegions(from, to string) float64 {
+	if from == "" || to == "" {
+		return 0.0
+	}
+	if from == to {
+		return 2.0 // 同區域基礎延遲
+	}
+	if dests, ok := regionLatencyMatrix[from]; ok {
+		if lat, ok := dests[to]; ok {
+			return lat
+		}
+	}
+	return 100.0 // 預設跨區延遲
+}
+
 // Evaluate 實作評估邏輯
 func (e *SimpleEngine) Evaluate(designID string, elapsedSeconds int64) (*evaluation.Result, error) {
 	d, err := e.designRepo.GetByID(designID)
@@ -739,6 +774,13 @@ func (e *SimpleEngine) Evaluate(designID string, elapsedSeconds int64) (*evaluat
 					}
 				}
 
+				// 計算地域延遲
+				regionFrom, _ := comp.Properties["region"].(string)
+				if targetComp, exists := compMap[edge.ToID]; exists {
+					regionTo, _ := targetComp.Properties["region"].(string)
+					totalBaseLatency += getLatencyBetweenRegions(regionFrom, regionTo)
+				}
+
 				propagateFlow(edge.ToID, rSplit, wSplit, mSplit, newPathVisited)
 			}
 		}
@@ -773,6 +815,13 @@ func (e *SimpleEngine) Evaluate(designID string, elapsedSeconds int64) (*evaluat
 					wSplit = currentWriteQPS / int64(writeTargets)
 				}
 				mSplit = currentMaliciousQPS / int64(len(downstreamEdges))
+
+				// 計算從流量源到第一個組件的地域延遲
+				regionFrom, _ := compMap[root].Properties["region"].(string)
+				if targetComp, exists := compMap[edge.ToID]; exists {
+					regionTo, _ := targetComp.Properties["region"].(string)
+					totalBaseLatency += getLatencyBetweenRegions(regionFrom, regionTo)
+				}
 
 				propagateFlow(edge.ToID, rSplit, wSplit, mSplit, make(map[string]bool))
 			}
