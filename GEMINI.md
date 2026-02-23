@@ -4,13 +4,14 @@
 
 ## 核心架構
 
-我們採用 **微服務架構 (Clean Architecture)** 的概念，確保業務邏輯與外部框架解耦：
+我們採用 **Clean Architecture (整潔架構)** 的概念，確保業務邏輯與外部框架解耦：
 
-- `cmd/server/`: 應用程式入口點。
+- `cmd/server/`: 伺服器入口點 (REST API)。
+- `cmd/wasm/`: WebAssembly 入口點，暴露 Go 核心邏輯給 JS 使用。
 - `internal/domain/`: 核心業務邏輯（Domain Models, Interfaces, Domain Services）。
-- `internal/application/`: 應用層用例 (Use Cases)。
-- `internal/infrastructure/`: 基礎設施實現（DB, External API, MQ）。
-- `internal/handler/`: 介面層（RESTful API, WebSocket）。
+- `internal/application/usecase/`: 應用層用例 (Use Cases)，協調領域服務與持久化層。
+- `internal/handler/`: 介面層 (HTTP Handlers / Wasm Bindings)，處理外部請求。
+- `internal/infrastructure/`: 基礎設施實現（記憶體儲存、LocalStorage 實作）。
 
 ## 核心領域模型 (Phase 1)
 
@@ -19,10 +20,11 @@
   - **儲存型**: SQL (PostgreSQL), NoSQL (MongoDB), Redis, Object Storage。
   - **流量型**: Load Balancer, API Gateway, CDN, WAF。
 - **Evaluation Engine (評估引擎)**:
-  - **流量模擬**: 支援 **讀取 (Read)** 與 **寫入 (Write)** 流量分離，並在視覺化連線上以雙線平行顯示。
+  - **流量模擬**: 支援 **讀取 (Read)**、**寫入 (Write)** 與 **惡意 (Malicious)** 流量分離。
+  - **地域延遲**: 支援 **地域屬性 (Region)**，根據地域延遲矩陣模擬跨國網路傳輸時間。
   - **資源負載**: CPU 與 RAM 消耗模型，上限 100%。RAM 超過 100% 會觸發 **OOM 崩潰**。
   - **Auto Scaling**: ASG 支援基於 **CPU 或 RAM 使用率** 的擴展策略。
-  - **容量設計**: 組件 QPS 為固定容量（唯讀），玩家必須透過架構手段（如增加副本、LB 分流）解決瓶頸。
+  - **容量設計**: 組件由固定處理上限 (QPS) 與 資源權重組成。
 
 ## 技術棧 (GitHub Pages 支援)
 
