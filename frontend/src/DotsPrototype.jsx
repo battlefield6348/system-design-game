@@ -1,19 +1,82 @@
 // v2 原型：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。用 ?proto=dots 開啟。規格見 DESIGN_V2.md。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ReactFlow, ReactFlowProvider, Background, useNodesState, useReactFlow } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, Handle, Position, useNodesState, useReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 const LEVEL_ID = 'blog';
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
+const EYES_MAX_DOTS = 3000; // 點太多時省略眼睛，維持效能
 
+// Q 版配色：奶油底、粗描邊、粉彩
+const INK = '#5a4a42';
+const FONT = '"Arial Rounded MT Bold", "jf-openhuninn", "Noto Sans TC", ui-rounded, sans-serif';
 const NODE_POS = {
-  u: { x: 0, y: 150, label: '👥 使用者' },
-  s: { x: 260, y: 150, label: '🖥️ 網頁伺服器' },
-  c: { x: 540, y: 30, label: '⚡ 快取' },
-  db: { x: 540, y: 270, label: '🗄️ 資料庫' },
+  u: { x: 0, y: 130, label: '使用者', icon: '🏠', bg: '#ffd6e7' },
+  s: { x: 260, y: 130, label: '網頁伺服器', icon: '🖥️', bg: '#cdeafe' },
+  c: { x: 540, y: 0, label: '快取', icon: '⚡', bg: '#fff1b8' },
+  db: { x: 800, y: 260, label: '資料庫', icon: '🗄️', bg: '#d9f7be' },
 };
+
+// 依負載決定表情：沒流量睡覺、正常開心、吃緊冒汗、丟請求暈倒
+function moodOf(stat, isSource, unhappyUsers) {
+  if (isSource) return unhappyUsers ? 'dizzy' : 'happy';
+  if (!stat || stat.in_rps === 0) return 'sleep';
+  if (stat.drop_rps > 0.01) return 'dizzy';
+  if (stat.backlog / stat.max_queue > 0.3 || stat.in_rps / stat.capacity > 0.85) return 'sweat';
+  return 'happy';
+}
+
+function Face({ mood }) {
+  const eye = (cx) => mood === 'dizzy'
+    ? <path key={cx} d={`M${cx - 4} 11 l8 8 M${cx + 4} 11 l-8 8`} stroke={INK} strokeWidth="2.5" strokeLinecap="round" />
+    : mood === 'sleep'
+      ? <path key={cx} d={`M${cx - 5} 15 Q${cx} 20 ${cx + 5} 15`} stroke={INK} strokeWidth="2.5" fill="none" strokeLinecap="round" />
+      : <g key={cx}><circle cx={cx} cy="15" r="4.5" fill={INK} /><circle cx={cx + 1.5} cy="13.5" r="1.5" fill="#fff" /></g>;
+  const mouth = {
+    happy: 'M24 25 Q30 32 36 25',
+    sweat: 'M25 28 L35 28',
+    dizzy: 'M22 29 Q26 25 30 29 Q34 33 38 29',
+    sleep: 'M27 27 Q30 29 33 27',
+  }[mood];
+  return (
+    <svg width="60" height="36" viewBox="0 0 60 36" style={{ overflow: 'visible' }}>
+      {[18, 42].map(eye)}
+      <circle cx="9" cy="23" r="4" fill="#ff9eb5" opacity="0.7" />
+      <circle cx="51" cy="23" r="4" fill="#ff9eb5" opacity="0.7" />
+      <path d={mouth} stroke={INK} strokeWidth="2.5" fill="none" strokeLinecap="round" />
+      {mood === 'sweat' && <path d="M56 2 Q60 9 56 11 Q52 9 56 2" fill="#69c0ff" stroke={INK} strokeWidth="1" />}
+      {mood === 'sleep' && <text x="52" y="4" fontSize="11" fill={INK} fontFamily={FONT}>z</text>}
+    </svg>
+  );
+}
+
+// 每個組件是一隻 Q 版小角色，頭頂圖示、肚子是負載條
+function CuteNode({ id, data }) {
+  const p = NODE_POS[id];
+  const s = data.stat;
+  const load = s && s.max_queue ? Math.min(1, Math.max(s.backlog / s.max_queue, s.capacity ? s.in_rps / s.capacity : 0)) : 0;
+  const handle = { background: INK, width: 10, height: 10, border: '2px solid #fff' };
+  return (
+    <div style={{ width: 120, textAlign: 'center', fontFamily: FONT }}>
+      <div style={{ position: 'relative', height: 100, borderRadius: '50% 50% 44% 44%', background: p.bg, border: `3px solid ${INK}`, boxShadow: `0 5px 0 ${INK}`, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
+        <div style={{ position: 'absolute', top: -18, fontSize: 26 }}>{p.icon}</div>
+        <Face mood={data.mood} />
+        {id !== 'u' && (
+          <div style={{ width: 60, height: 8, borderRadius: 8, background: '#fff', border: `2px solid ${INK}`, overflow: 'hidden' }}>
+            <div style={{ width: `${load * 100}%`, height: '100%', background: load > 0.85 ? '#ff7875' : load > 0.6 ? '#ffc53d' : '#73d13d' }} />
+          </div>
+        )}
+        {data.count > 1 && <div style={{ position: 'absolute', right: -10, top: -6, background: '#fff', border: `2px solid ${INK}`, borderRadius: 12, padding: '0 6px', fontSize: 13, color: INK }}>×{data.count}</div>}
+      </div>
+      <div style={{ marginTop: 8, display: 'inline-block', padding: '2px 10px', borderRadius: 12, background: '#fff', border: `2px solid ${INK}`, color: INK, fontSize: 13 }}>{p.label}</div>
+      <Handle type="target" position={Position.Left} style={{ ...handle, top: 52 }} />
+      <Handle type="source" position={Position.Right} style={{ ...handle, top: 52 }} />
+    </div>
+  );
+}
+const nodeTypes = { cute: CuteNode };
 
 // 玩家的架構選擇 → 引擎吃的 Design JSON
 function buildDesign(a) {
@@ -36,9 +99,11 @@ function Inner() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const edges = useMemo(() => design.connections.map((c) => ({
     id: `${c.from_id}-${c.to_id}`, source: c.from_id, target: c.to_id, type: 'straight',
-    label: c.traffic_type, style: { stroke: '#445' }, labelStyle: { fill: '#889' }, labelBgStyle: { fill: '#0f1220' },
+    label: c.traffic_type && (c.traffic_type === 'read' ? '📖 讀' : '✏️ 寫'),
+    style: { stroke: '#d4c4b0', strokeWidth: 6, strokeLinecap: 'round' },
+    labelStyle: { fill: INK, fontFamily: FONT, fontSize: 12 }, labelBgStyle: { fill: '#fff', stroke: INK, strokeWidth: 1.5 }, labelBgPadding: [6, 3], labelBgBorderRadius: 8,
   })), [design]);
-  const { getInternalNode, getViewport } = useReactFlow();
+  const { getInternalNode, getViewport, fitView } = useReactFlow();
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
 
@@ -57,10 +122,25 @@ function Inner() {
   // 節點跟著架構增減，保留玩家拖過的位置
   useEffect(() => {
     setNodes((prev) => design.components.map((c) => prev.find((n) => n.id === c.id) ?? {
-      id: c.id, position: { x: NODE_POS[c.id].x, y: NODE_POS[c.id].y },
-      sourcePosition: 'right', targetPosition: 'left', data: { label: NODE_POS[c.id].label },
+      id: c.id, type: 'cute', position: { x: NODE_POS[c.id].x, y: NODE_POS[c.id].y }, data: {},
     }));
   }, [design, setNodes]);
+
+  // 組件增減時重新取景，避免新組件跑出畫面
+  useEffect(() => {
+    const id = setTimeout(() => fitView({ padding: 0.3, maxZoom: 1, duration: 300 }), 50);
+    return () => clearTimeout(id);
+  }, [nodes.length, fitView]);
+
+  // 把引擎狀態（表情、負載、台數）掛到節點上
+  const liveNodes = useMemo(() => {
+    const unhappy = Object.values(ui?.profiles ?? {}).some((p) => p.drop_rps > 0.01);
+    return nodes.map((n) => {
+      const stat = ui?.nodes?.find((x) => x.id === n.id);
+      const count = n.id === 's' ? arch.servers : n.id === 'db' ? arch.dbs : 1;
+      return { ...n, data: { stat, count, mood: moodOf(stat, n.id === 'u', unhappy) } };
+    });
+  }, [nodes, ui, arch]);
 
   // 載入 WASM（與 App.jsx 相同方式）
   useEffect(() => {
@@ -102,8 +182,8 @@ function Inner() {
       const n = getInternalNode(id);
       if (!n) return null;
       const vp = getViewport(), p = n.internals.positionAbsolute;
-      const w = n.measured?.width ?? 150, h = n.measured?.height ?? 40;
-      return { x: (p.x + w / 2) * vp.zoom + vp.x, y: (p.y + h / 2) * vp.zoom + vp.y, hw: (w / 2) * vp.zoom };
+      const w = n.measured?.width ?? 120;
+      return { x: (p.x + w / 2) * vp.zoom + vp.x, y: (p.y + 52) * vp.zoom + vp.y, hw: (w / 2) * vp.zoom }; // y 對齊 handle 高度
     };
     const dropProb = (node) => {
       const ns = res.nodes.find((n) => n.id === node);
@@ -182,64 +262,74 @@ function Inner() {
         dots = dots.filter((d) => d.state !== 'done' && !(d.state === 'dead' && d.t > 0.7));
       }
 
-      // 3. 繪圖：同顏色批次畫成一個 path，數萬顆也撐得住
+      // 3. 繪圖：Q 版小圓仔（粗描邊、會跳、有眼睛），同顏色批次畫成一個 path，數萬顆也撐得住
       ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const zoom = getViewport().zoom, rad = 3.5 * zoom;
+      const zoom = getViewport().zoom, rad = 5.5 * zoom;
       const centers = { u: center('u') };
       for (const n of res.nodes) centers[n.id] = center(n.id);
 
-      for (const n of res.nodes) { // 負載條：使用率或積壓，取大者
-        const p = centers[n.id];
-        if (!p || !n.max_queue) continue;
-        const load = Math.min(1, n.backlog / n.max_queue);
-        const util = n.capacity ? Math.min(1, n.in_rps / n.capacity) : 0;
-        ctx.fillStyle = '#222';
-        ctx.fillRect(p.x - 40 * zoom, p.y + 26 * zoom, 80 * zoom, 5 * zoom);
-        ctx.fillStyle = load > 0.5 ? '#ff4d4f' : util > 0.8 ? '#faad14' : '#52c41a';
-        ctx.fillRect(p.x - 40 * zoom, p.y + 26 * zoom, 80 * zoom * Math.max(load, util), 5 * zoom);
-      }
-
+      const withEyes = dots.length < EYES_MAX_DOTS;
       const waitIdx = {};
       const batches = {};
+      const eyes = []; // x, y, 看的方向
+      const parcels = []; // 拿到資料折返的點，頭上頂著小包裹
       for (const d of dots) {
-        let x, y, alpha = 1, color = d.color;
+        let x, y, alpha = 1, color = d.color, dir = d.returning ? -1 : 1;
         if (d.state === 'hop') {
           const a = centers[d.from], b = centers[d.to];
           if (!a || !b) continue;
           const k = Math.min(1, d.t / (d.returning ? RETURN_HOP_SEC : HOP_SEC));
           const ax = a.x + (d.returning ? -a.hw : a.hw), bx = b.x + (d.returning ? b.hw : -b.hw);
           x = ax + (bx - ax) * k;
-          y = a.y + (b.y - a.y) * k + (d.jitter - 0.5) * 8 * zoom;
+          y = a.y + (b.y - a.y) * k + (d.jitter - 0.5) * 10 * zoom - Math.abs(Math.sin(now / 90 + d.jitter * 6)) * 5 * zoom; // 蹦蹦跳
         } else if (d.state === 'wait') {
           const p = centers[d.at];
           if (!p) continue;
-          const i = (waitIdx[d.at] = (waitIdx[d.at] ?? 0) + 1); // 排隊：在節點左側擠成一團
-          const ang = i * 2.4, r = (6 + Math.sqrt(i) * 5) * zoom;
-          x = p.x - p.hw - 14 * zoom + Math.cos(ang) * r * 0.6 + Math.sin(now / 60 + i) * zoom;
-          y = p.y + Math.sin(ang) * r;
+          const i = (waitIdx[d.at] = (waitIdx[d.at] ?? 0) + 1); // 排隊：在節點左側擠成一團、原地踏步
+          const ang = i * 2.4, r = (8 + Math.sqrt(i) * 7) * zoom;
+          x = p.x - p.hw - 18 * zoom + Math.cos(ang) * r * 0.6;
+          y = p.y + Math.sin(ang) * r - Math.abs(Math.sin(now / 120 + i)) * 2 * zoom;
+          dir = 1;
         } else if (d.state === 'dead') {
           const p = centers[d.at];
           if (!p) continue;
-          x = p.x - p.hw - 14 * zoom + (d.jitter - 0.5) * 30 * zoom;
-          y = p.y + (d.t / 0.7) * 50 * zoom;
+          x = p.x - p.hw - 18 * zoom + (d.jitter - 0.5) * 40 * zoom + d.t * 20 * zoom;
+          y = p.y + (d.t / 0.7) ** 2 * 70 * zoom - Math.sin((d.t / 0.7) * Math.PI) * 20 * zoom; // 被彈飛
           alpha = Math.max(0, 1 - d.t / 0.7);
-          color = '#ff4d4f';
+          color = '#ff7875';
+          dir = 0;
         } else continue;
-        const key = `${color}|${d.returning ? 1 : 0}|${alpha.toFixed(1)}`;
+        const key = `${color}|${alpha.toFixed(1)}`;
         (batches[key] ??= []).push(x, y);
+        if (withEyes && alpha > 0.5) eyes.push(x, y, dir);
+        if (d.returning && d.state === 'hop') parcels.push(x, y - rad - 3 * zoom);
       }
+      ctx.lineWidth = 1.6 * zoom;
+      ctx.strokeStyle = INK;
       for (const [key, pts] of Object.entries(batches)) {
-        const [color, ret, alpha] = key.split('|');
+        const [color, alpha] = key.split('|');
         ctx.globalAlpha = +alpha;
         ctx.fillStyle = color;
-        if (ret === '1') { ctx.shadowColor = '#7fffb0'; ctx.shadowBlur = 8; } // 帶著資料回來
         ctx.beginPath();
         for (let i = 0; i < pts.length; i += 2) { ctx.moveTo(pts[i] + rad, pts[i + 1]); ctx.arc(pts[i], pts[i + 1], rad, 0, Math.PI * 2); }
         ctx.fill();
-        ctx.shadowBlur = 0;
+        ctx.stroke();
       }
       ctx.globalAlpha = 1;
+      ctx.fillStyle = INK;
+      ctx.beginPath();
+      for (let i = 0; i < eyes.length; i += 3) {
+        const ex = eyes[i] + eyes[i + 2] * 1.2 * zoom, ey = eyes[i + 1] - 0.8 * zoom, er = 1.1 * zoom, gap = 2.2 * zoom;
+        ctx.moveTo(ex - gap + er, ey); ctx.arc(ex - gap, ey, er, 0, Math.PI * 2);
+        ctx.moveTo(ex + gap + er, ey); ctx.arc(ex + gap, ey, er, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.fillStyle = '#ffd43b';
+      ctx.beginPath();
+      for (let i = 0; i < parcels.length; i += 2) ctx.rect(parcels[i] - 3 * zoom, parcels[i + 1] - 3 * zoom, 6 * zoom, 5 * zoom);
+      ctx.fill();
+      ctx.stroke();
 
       if (now - lastUi > 250) { lastUi = now; setUi({ ...res, dots: dots.length }); }
       raf = requestAnimationFrame(tick);
@@ -255,64 +345,88 @@ function Inner() {
   }, [design, ready]);
 
   const restart = () => { setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1); };
-  const btn = { padding: '5px 10px', background: '#2a2f45', color: '#fff', border: '1px solid #445', borderRadius: 6, cursor: 'pointer' };
+  // 貼紙風按鈕：粗描邊 + 下方實心陰影
+  const btn = { padding: '5px 12px', background: '#fff', color: INK, border: `2.5px solid ${INK}`, borderRadius: 14, boxShadow: `0 3px 0 ${INK}`, cursor: 'pointer', fontFamily: FONT, fontSize: 14 };
+  const pill = { padding: '4px 12px', background: '#fff', border: `2px solid ${INK}`, borderRadius: 14 };
   const set = (patch) => setArch((a) => ({ ...a, ...patch }));
   const over = ui && ui.status !== 'running';
+  const stepper = (label, value, onDec, onInc) => (
+    <span style={{ ...pill, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      {label} ×{value}
+      <button style={{ ...btn, padding: '0 8px', boxShadow: 'none' }} onClick={onDec}>−</button>
+      <button style={{ ...btn, padding: '0 8px', boxShadow: 'none' }} onClick={onInc}>+</button>
+    </span>
+  );
+  const toggle = (label, on, onChange) => (
+    <button style={{ ...btn, background: on ? '#b7eb8f' : '#fff' }} onClick={() => onChange(!on)}>{on ? '✔' : '＋'} {label}</button>
+  );
 
   return (
-    <div style={{ height: '100vh', width: '100vw', display: 'flex', flexDirection: 'column', background: '#0f1220', color: '#ddd', fontFamily: 'sans-serif', fontSize: 14 }}>
-      <div style={{ padding: 10, display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid #223' }}>
-        <b>{levelInfo?.title ?? '載入中…'}</b>
-        <span>⏱ {(ui?.t ?? 0).toFixed(0)} / {levelInfo?.duration_sec ?? '-'} 秒</span>
-        <button style={btn} disabled={over} onClick={() => { setPaused((p) => !p); setBanner(null); }}>{paused ? '▶ 繼續' : '⏸ 暫停'}</button>
-        {[1, 2, 4].map((s) => <button key={s} style={{ ...btn, background: speed === s ? '#3d4a7a' : btn.background }} onClick={() => setSpeed(s)}>{s}×</button>)}
-        <button style={btn} onClick={restart}>↺ 重新開始</button>
-        <span style={{ borderLeft: '1px solid #334', paddingLeft: 14 }}>網頁伺服器 ×{arch.servers} <button style={btn} onClick={() => set({ servers: Math.max(1, arch.servers - 1) })}>−</button> <button style={btn} onClick={() => set({ servers: arch.servers + 1 })}>+</button></span>
-        <label><input type="checkbox" checked={arch.cache} onChange={(e) => set({ cache: e.target.checked })} /> 快取</label>
-        <label><input type="checkbox" checked={arch.db} onChange={(e) => set({ db: e.target.checked })} /> 資料庫</label>
-        {arch.db && <span>資料庫 ×{arch.dbs} <button style={btn} onClick={() => set({ dbs: Math.max(1, arch.dbs - 1) })}>−</button> <button style={btn} onClick={() => set({ dbs: arch.dbs + 1 })}>+</button></span>}
+    <div style={{ height: '100vh', width: '100vw', display: 'flex', flexDirection: 'column', background: '#fdf6ec', color: INK, fontFamily: FONT, fontSize: 14 }}>
+      <div style={{ padding: '10px 14px', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', background: '#ffe7ba', borderBottom: `3px solid ${INK}` }}>
+        <b style={{ fontSize: 18 }}>🏡 {levelInfo?.title ?? '載入中…'}</b>
+        <span style={pill}>⏱ {(ui?.t ?? 0).toFixed(0)} / {levelInfo?.duration_sec ?? '-'} 秒</span>
+        <button style={{ ...btn, background: paused ? '#95de64' : '#fff' }} disabled={over} onClick={() => { setPaused((p) => !p); setBanner(null); }}>{paused ? '▶ 繼續' : '⏸ 暫停'}</button>
+        {[1, 2, 4].map((s) => <button key={s} style={{ ...btn, background: speed === s ? '#ffd666' : '#fff' }} onClick={() => setSpeed(s)}>{s}×</button>)}
+        <button style={btn} onClick={restart}>↺ 重來</button>
+        <span style={{ width: 2, alignSelf: 'stretch', background: INK, opacity: 0.3 }} />
+        {stepper('🖥️ 伺服器', arch.servers, () => set({ servers: Math.max(1, arch.servers - 1) }), () => set({ servers: arch.servers + 1 }))}
+        {toggle('⚡ 快取', arch.cache, (v) => set({ cache: v }))}
+        {toggle('🗄️ 資料庫', arch.db, (v) => set({ db: v }))}
+        {arch.db && stepper('🗄️', arch.dbs, () => set({ dbs: Math.max(1, arch.dbs - 1) }), () => set({ dbs: arch.dbs + 1 }))}
       </div>
-      <div style={{ padding: '6px 10px', display: 'flex', gap: 18, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums', borderBottom: '1px solid #223' }}>
+      <div style={{ padding: '8px 14px', display: 'flex', gap: 10, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums', borderBottom: `2px dashed ${INK}55` }}>
         {(ui?.profile_def ?? []).map((p) => {
           const s = ui.profiles[p.id];
-          return <span key={p.id}><span style={{ color: p.color }}>●</span> {p.name} {p.path}：完成 {s.done_rps.toFixed(1)}/秒 · <span style={{ color: s.drop_rps > 0.01 ? '#ff4d4f' : undefined }}>丟棄 {s.drop_rps.toFixed(1)}/秒</span> · {s.avg_latency_ms.toFixed(0)} 毫秒</span>;
+          return (
+            <span key={p.id} style={pill}>
+              <span style={{ display: 'inline-block', width: 12, height: 12, borderRadius: 6, background: p.color, border: `2px solid ${INK}`, verticalAlign: -1 }} /> {p.name}：
+              ✅ {s.done_rps.toFixed(1)}/秒 · <span style={{ color: s.drop_rps > 0.01 ? '#f5222d' : undefined }}>💥 {s.drop_rps.toFixed(1)}/秒</span> · 🐢 {s.avg_latency_ms.toFixed(0)}ms
+            </span>
+          );
         })}
-        <span>💰 ${ui?.cost_per_sec?.toFixed(2) ?? '0.00'}/秒 · 已花 ${ui?.spent?.toFixed(1) ?? '0'}</span>
-        <span style={{ color: '#889' }}>畫面上 {ui?.dots ?? 0} 顆點 · 1 點 = {ui?.scale ?? 1} 請求</span>
-        {ui?.meteor && <b style={{ color: '#ff7875' }}>☄️ 隕石進行中</b>}
+        <span style={pill}>💰 ${ui?.cost_per_sec?.toFixed(2) ?? '0.00'}/秒 · 已花 ${ui?.spent?.toFixed(1) ?? '0'}</span>
+        <span style={{ ...pill, opacity: 0.6 }}>畫面上 {ui?.dots ?? 0} 隻 · 1 隻 = {ui?.scale ?? 1} 請求</span>
+        {ui?.meteor && <b style={{ ...pill, background: '#ff7875', color: '#fff' }}>☄️ 隕石來襲！</b>}
       </div>
-      {err && <div style={{ padding: 8, background: '#5c1a1a' }}>⚠️ {err}</div>}
+      {err && <div style={{ padding: 8, background: '#ffccc7', borderBottom: `2px solid ${INK}` }}>⚠️ {err}</div>}
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <div ref={wrapRef} style={{ flex: 1, position: 'relative' }}>
-          <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} fitView colorMode="dark">
-            <Background />
+          <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} fitView fitViewOptions={{ padding: 0.3, maxZoom: 1 }} proOptions={{ hideAttribution: true }}>
+            <Background color="#e8d8c3" gap={22} size={3} />
           </ReactFlow>
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
           {banner && !over && (
-            <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', maxWidth: 520, padding: '14px 18px', borderRadius: 10, background: banner.meteor ? '#5c1a1aee' : '#1d2440ee', border: `1px solid ${banner.meteor ? '#ff4d4f' : '#445'}` }}>
-              <div style={{ fontSize: 16, marginBottom: 6 }}>{banner.message}</div>
-              {banner.rules.map((r) => <div key={r}>📋 新需求：{r}</div>)}
-              {paused ? <div style={{ marginTop: 8, color: '#aab' }}>調整架構後按「▶ 繼續」</div>
-                : <button style={{ ...btn, marginTop: 8 }} onClick={() => setBanner(null)}>知道了</button>}
+            <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', maxWidth: 520, padding: '14px 20px', borderRadius: 22, background: banner.meteor ? '#ffccc7' : '#fff', border: `3px solid ${INK}`, boxShadow: `0 5px 0 ${INK}` }}>
+              <div style={{ fontSize: 17, marginBottom: 6 }}>{banner.meteor ? '' : '📣 '}{banner.message}</div>
+              {banner.rules.map((r) => <div key={r} style={{ margin: '4px 0' }}>📝 新需求：<b>{r}</b></div>)}
+              {paused ? <div style={{ marginTop: 8, opacity: 0.7 }}>調整好架構後按「▶ 繼續」</div>
+                : <button style={{ ...btn, marginTop: 8 }} onClick={() => setBanner(null)}>知道了！</button>}
+              <div style={{ position: 'absolute', bottom: -14, left: 40, width: 20, height: 20, background: banner.meteor ? '#ffccc7' : '#fff', borderRight: `3px solid ${INK}`, borderBottom: `3px solid ${INK}`, transform: 'rotate(45deg)' }} />
             </div>
           )}
           {over && (
-            <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: '#000a' }}>
-              <div style={{ padding: 24, borderRadius: 12, background: '#1d2440', textAlign: 'center', maxWidth: 420 }}>
-                <div style={{ fontSize: 28 }}>{ui.status === 'won' ? `🎉 過關 ${'⭐'.repeat(ui.stars)}` : '💥 失敗'}</div>
+            <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: '#fdf6ecaa' }}>
+              <div style={{ padding: '24px 36px', borderRadius: 26, background: ui.status === 'won' ? '#fff1b8' : '#ffccc7', border: `3px solid ${INK}`, boxShadow: `0 6px 0 ${INK}`, textAlign: 'center', maxWidth: 420 }}>
+                <div style={{ fontSize: 30 }}>{ui.status === 'won' ? '🎉 過關！' : '😵 失敗了…'}</div>
+                {ui.status === 'won' && <div style={{ fontSize: 34, margin: '6px 0' }}>{'⭐'.repeat(ui.stars)}{'☆'.repeat(3 - ui.stars)}</div>}
                 <div style={{ margin: '10px 0' }}>{ui.status === 'won' ? `總花費 $${ui.spent.toFixed(1)}` : ui.fail_reason}</div>
-                <button style={btn} onClick={restart}>↺ 重新開始</button>
+                <button style={btn} onClick={restart}>↺ 再玩一次</button>
               </div>
             </div>
           )}
         </div>
-        <div style={{ width: 280, borderLeft: '1px solid #223', padding: 10, overflowY: 'auto' }}>
-          <b>📋 目前需求（全部都要符合）</b>
+        <div style={{ width: 290, borderLeft: `3px solid ${INK}`, padding: 12, overflowY: 'auto', background: '#fff8f0' }}>
+          <b style={{ fontSize: 16 }}>📋 需求清單（全部都要做到！）</b>
           {(ui?.rules ?? []).map((r) => (
-            <div key={r.id} style={{ margin: '8px 0', padding: 8, borderRadius: 6, background: r.ok ? '#16301f' : '#3a1515' }}>
-              <div>{r.ok ? '✅' : '❌'} {r.text}</div>
-              <div style={{ color: '#99a', fontSize: 12 }}>{r.detail}</div>
-              {!r.ok && <div style={{ color: '#ff7875', fontSize: 12 }}>寬限剩 {r.grace_left.toFixed(1)} 秒</div>}
+            <div key={r.id} style={{ margin: '10px 0', padding: '8px 10px', borderRadius: 14, border: `2.5px solid ${INK}`, boxShadow: `0 3px 0 ${INK}`, background: r.ok ? '#d9f7be' : '#ffccc7' }}>
+              <div>{r.ok ? '😊' : '😣'} {r.text}</div>
+              <div style={{ opacity: 0.65, fontSize: 12 }}>{r.detail}</div>
+              {!r.ok && (
+                <div style={{ marginTop: 4, height: 8, borderRadius: 8, background: '#fff', border: `2px solid ${INK}`, overflow: 'hidden' }}>
+                  <div style={{ width: `${(r.grace_left / (levelInfo?.grace_sec || 1)) * 100}%`, height: '100%', background: '#ff7875' }} />
+                </div>
+              )}
             </div>
           ))}
         </div>
