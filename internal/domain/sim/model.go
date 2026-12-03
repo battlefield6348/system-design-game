@@ -1,0 +1,113 @@
+// Package sim 是 v2 模擬引擎：以「請求類型」為最小單位，依架構圖逐 tick 計算流量、積壓、丟棄與成本，
+// 並依關卡時間軸疊加規則。規格見 DESIGN_V2.md。
+package sim
+
+import "system-design-game/internal/domain/component"
+
+// Profile 是一種請求，帶語意讓組件能依內容決定行為
+type Profile struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Write     bool   `json:"write"`
+	Cacheable bool   `json:"cacheable"`
+	Color     string `json:"color"` // 前端畫圓點用
+}
+
+// Traffic 是某類請求的流量；事件中出現同 Profile.ID 時 RPS 會疊加
+type Traffic struct {
+	Profile Profile `json:"profile"`
+	RPS     float64 `json:"rps"`
+}
+
+// Meteor 是突發的世界事件
+type Meteor struct {
+	Multiplier  float64 `json:"multiplier"`
+	DurationSec float64 `json:"duration_sec"`
+}
+
+// Rule 是一條需求；在被移除前每個 tick 都要通過
+type Rule struct {
+	ID    string                                       `json:"id"`
+	Text  string                                       `json:"text"`
+	Check func(r *TickResult) (ok bool, detail string) `json:"-"`
+}
+
+// Event 是關卡時間軸上的一個節點
+type Event struct {
+	AtSec   float64   `json:"at_sec"`
+	Message string    `json:"message"`
+	Add     []Rule    `json:"add,omitempty"`
+	Remove  []string  `json:"remove,omitempty"`
+	Traffic []Traffic `json:"traffic,omitempty"`
+	Meteor  *Meteor   `json:"meteor,omitempty"`
+	Pause   bool      `json:"pause"` // 一般新需求：暫停讓玩家改架構；隕石不暫停
+}
+
+// Level 是一個關卡
+type Level struct {
+	ID          string           `json:"id"`
+	Title       string           `json:"title"`
+	DurationSec float64          `json:"duration_sec"`
+	GraceSec    float64          `json:"grace_sec"`  // 規則紅燈可容忍秒數
+	StarCost    [2]float64       `json:"star_cost"`  // 總花費 ≤ [0] 三星、≤ [1] 二星
+	Components  []component.Type `json:"components"` // 可用組件
+	Events      []Event          `json:"events"`
+}
+
+// EdgeFlow 是一條線上某類請求的流量（前端依此生成圓點）
+type EdgeFlow struct {
+	From    string  `json:"from"`
+	To      string  `json:"to"`
+	Profile string  `json:"profile"`
+	RPS     float64 `json:"rps"`
+}
+
+// NodeStat 是一個節點本 tick 的狀態
+type NodeStat struct {
+	ID        string         `json:"id"`
+	Type      component.Type `json:"type"`
+	InRPS     float64        `json:"in_rps"`
+	Capacity  float64        `json:"capacity"`
+	Backlog   float64        `json:"backlog"`
+	MaxQueue  float64        `json:"max_queue"`
+	DropRPS   float64        `json:"drop_rps"`
+	LatencyMS float64        `json:"latency_ms"`
+}
+
+// ProfileStat 是某類請求本 tick 的端到端統計
+type ProfileStat struct {
+	OfferedRPS   float64                    `json:"offered_rps"`
+	DoneRPS      float64                    `json:"done_rps"`
+	DropRPS      float64                    `json:"drop_rps"`
+	AvgLatencyMS float64                    `json:"avg_latency_ms"`
+	MaxLatencyMS float64                    `json:"max_latency_ms"`
+	DoneAt       map[component.Type]float64 `json:"done_at"` // 在哪類組件完成（拓撲規則用）
+	latSum       float64
+}
+
+// RuleStatus 是規則燈號
+type RuleStatus struct {
+	ID        string  `json:"id"`
+	Text      string  `json:"text"`
+	OK        bool    `json:"ok"`
+	Detail    string  `json:"detail"`
+	GraceLeft float64 `json:"grace_left"` // 紅燈時剩餘寬限秒數
+}
+
+// TickResult 是一個 tick 的完整輸出
+type TickResult struct {
+	T          float64                 `json:"t"`
+	Profiles   map[string]*ProfileStat `json:"profiles"`
+	ProfileDef []Profile               `json:"profile_def"`
+	Nodes      []NodeStat              `json:"nodes"`
+	Edges      []EdgeFlow              `json:"edges"`
+	CostPerSec float64                 `json:"cost_per_sec"`
+	Spent      float64                 `json:"spent"`
+	Meteor     bool                    `json:"meteor"`
+	Rules      []RuleStatus            `json:"rules"`
+	Fired      []Event                 `json:"fired"`  // 本 tick 觸發的事件
+	Status     string                  `json:"status"` // running | failed | won
+	FailReason string                  `json:"fail_reason,omitempty"`
+	Stars      int                     `json:"stars,omitempty"`
+}

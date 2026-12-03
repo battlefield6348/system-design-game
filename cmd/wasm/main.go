@@ -16,6 +16,7 @@ var (
 	designUC   *usecase.DesignUseCase
 	scenarioUC *usecase.ScenarioUseCase
 	evalUC     *usecase.EvaluationUseCase
+	simUC      = usecase.NewSimulationUseCase()
 )
 
 func main() {
@@ -35,6 +36,15 @@ func main() {
 	js.Global().Set("goEvaluate", js.FuncOf(evaluate))
 	js.Global().Set("goSaveDesign", js.FuncOf(saveDesign))
 	js.Global().Set("goListScenarios", js.FuncOf(listScenarios))
+
+	// v2 引擎（見 DESIGN_V2.md）
+	js.Global().Set("goListLevels", js.FuncOf(func(js.Value, []js.Value) interface{} {
+		b, _ := json.Marshal(simUC.ListLevels())
+		return string(b)
+	}))
+	js.Global().Set("goSimStart", js.FuncOf(simStart))
+	js.Global().Set("goSimSetDesign", js.FuncOf(simSetDesign))
+	js.Global().Set("goSimTick", js.FuncOf(simTick))
 
 	fmt.Println("Wasm 模組已載入 (Clean Architecture 模式)")
 
@@ -94,4 +104,57 @@ func listScenarios(this js.Value, args []js.Value) interface{} {
 
 	jsonRes, _ := json.Marshal(scenarios)
 	return string(jsonRes)
+}
+
+func parseDesign(args []js.Value, i int) (*design.Design, error) {
+	if len(args) <= i {
+		return nil, fmt.Errorf("需要 Design JSON")
+	}
+	var d design.Design
+	if err := json.Unmarshal([]byte(args[i].String()), &d); err != nil {
+		return nil, fmt.Errorf("解析 JSON 失敗: %w", err)
+	}
+	return &d, nil
+}
+
+// goSimStart(levelID, designJSON) → 錯誤訊息或 null
+func simStart(this js.Value, args []js.Value) interface{} {
+	if len(args) < 1 {
+		return "需要關卡 ID"
+	}
+	d, err := parseDesign(args, 1)
+	if err == nil {
+		err = simUC.Start(args[0].String(), d)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return nil
+}
+
+// goSimSetDesign(designJSON) → 錯誤訊息或 null
+func simSetDesign(this js.Value, args []js.Value) interface{} {
+	d, err := parseDesign(args, 0)
+	if err == nil {
+		err = simUC.SetDesign(d)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return nil
+}
+
+// goSimTick(dtSeconds) → TickResult JSON；失敗時回傳 {"error": "..."}
+func simTick(this js.Value, args []js.Value) interface{} {
+	dt := 0.0
+	if len(args) > 0 {
+		dt = args[0].Float()
+	}
+	res, err := simUC.Tick(dt)
+	if err != nil {
+		b, _ := json.Marshal(map[string]string{"error": err.Error()})
+		return string(b)
+	}
+	b, _ := json.Marshal(res)
+	return string(b)
 }

@@ -1,0 +1,361 @@
+package sim
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"system-design-game/internal/domain/component"
+	"system-design-game/internal/domain/design"
+)
+
+// spec 是組件的預設效能；Component.Properties 可覆寫（max_qps、base_latency、max_queue、instances、hit_rate）
+type spec struct{ maxQPS, baseLat, maxQueue, cost float64 }
+
+var defaults = map[component.Type]spec{
+	component.WebServer:    {40, 30, 80, 0.05},
+	component.Database:     {25, 20, 30, 0.08},
+	component.Cache:        {500, 2, 1000, 0.03},
+	component.LoadBalancer: {1000, 1, 2000, 0.02},
+}
+
+var genericSpec = spec{50, 50, 100, 0.05}
+
+const defaultHitRate = 0.8
+
+// Sim 是一場進行中的關卡
+type Sim struct {
+	level   *Level
+	design  *design.Design
+	order   []string // 拓撲排序後的組件 ID
+	comps   map[string]component.Component
+	out     map[string][]design.Connection
+	backlog map[string]float64
+	share   map[string]map[string]float64 // 節點上次各請求類型占比（無新流量時用來分配積壓）
+
+	t           float64
+	fired       int
+	traffic     []Traffic
+	rules       []Rule
+	redSince    map[string]float64
+	meteorUntil float64
+	meteorMul   float64
+	spent       float64
+	status      string
+	failReason  string
+}
+
+// New 建立一場關卡
+func New(level *Level, d *design.Design) (*Sim, error) {
+	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, redSince: map[string]float64{}, status: "running"}
+	return s, s.SetDesign(d)
+}
+
+// SetDesign 換上新的架構（玩家修改後），保留同 ID 節點的積壓
+func (s *Sim) SetDesign(d *design.Design) error {
+	comps := map[string]component.Component{}
+	indeg := map[string]int{}
+	for _, c := range d.Components {
+		comps[c.ID] = c
+		indeg[c.ID] = 0
+	}
+	out := map[string][]design.Connection{}
+	for _, c := range d.Connections {
+		if _, ok := comps[c.FromID]; !ok {
+			continue
+		}
+		if _, ok := comps[c.ToID]; !ok {
+			continue
+		}
+		out[c.FromID] = append(out[c.FromID], c)
+		indeg[c.ToID]++
+	}
+	// Kahn 拓撲排序；依 d.Components 順序保持結果穩定
+	var order []string
+	for len(order) < len(comps) {
+		progressed := false
+		for _, c := range d.Components {
+			if indeg[c.ID] == 0 {
+				indeg[c.ID] = -1
+				order = append(order, c.ID)
+				for _, e := range out[c.ID] {
+					indeg[e.ToID]--
+				}
+				progressed = true
+			}
+		}
+		if !progressed {
+			return fmt.Errorf("架構中有循環連線")
+		}
+	}
+	s.design, s.comps, s.out, s.order = d, comps, out, order
+	return nil
+}
+
+func num(m component.Metadata, key string, def float64) float64 {
+	switch v := m[key].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	}
+	return def
+}
+
+func specOf(c component.Component) (sp spec, instances float64) {
+	sp, ok := defaults[c.Type]
+	if !ok {
+		sp = genericSpec
+	}
+	sp.maxQPS = num(c.Properties, "max_qps", sp.maxQPS)
+	sp.baseLat = num(c.Properties, "base_latency", sp.baseLat)
+	sp.maxQueue = num(c.Properties, "max_queue", sp.maxQueue)
+	if c.OperationalCost > 0 {
+		sp.cost = c.OperationalCost
+	}
+	return sp, math.Max(1, num(c.Properties, "instances", 1))
+}
+
+// matches 判斷連線是否接受此請求：all / read / write / 路徑前綴
+func matches(trafficType string, p Profile) bool {
+	switch {
+	case trafficType == "" || trafficType == "all":
+		return true
+	case trafficType == "read":
+		return !p.Write
+	case trafficType == "write":
+		return p.Write
+	case strings.HasPrefix(trafficType, "/"):
+		return strings.HasPrefix(p.Path, trafficType)
+	}
+	return false
+}
+
+type bucket struct{ rps, latSum float64 } // latSum = Σ rps×延遲，用來算加權平均
+
+// Tick 推進 dt 秒並回傳結果；關卡結束後時間不再前進
+func (s *Sim) Tick(dt float64) *TickResult {
+	res := &TickResult{Profiles: map[string]*ProfileStat{}}
+	if s.status == "running" {
+		s.t += dt
+	} else {
+		dt = 0
+	}
+	res.T = s.t
+
+	// 1. 觸發到時的事件
+	for s.fired < len(s.level.Events) && s.level.Events[s.fired].AtSec <= s.t {
+		ev := s.level.Events[s.fired]
+		s.fired++
+		s.apply(ev)
+		res.Fired = append(res.Fired, ev)
+	}
+
+	mul := 1.0
+	if s.t < s.meteorUntil {
+		mul, res.Meteor = s.meteorMul, true
+	}
+	profiles := map[string]Profile{}
+	for _, tr := range s.traffic {
+		profiles[tr.Profile.ID] = tr.Profile
+		res.ProfileDef = append(res.ProfileDef, tr.Profile)
+		res.Profiles[tr.Profile.ID] = &ProfileStat{OfferedRPS: tr.RPS * mul, DoneAt: map[component.Type]float64{}}
+	}
+
+	// 2. 流量注入所有流量來源（多個來源平分）
+	in := map[string]map[string]*bucket{}
+	add := func(node, pid string, rps, lat float64) {
+		if in[node] == nil {
+			in[node] = map[string]*bucket{}
+		}
+		if in[node][pid] == nil {
+			in[node][pid] = &bucket{}
+		}
+		in[node][pid].rps += rps
+		in[node][pid].latSum += rps * lat
+	}
+	var sources []string
+	for _, id := range s.order {
+		if s.comps[id].Type == component.TrafficSource {
+			sources = append(sources, id)
+		}
+	}
+	for _, src := range sources {
+		for _, tr := range s.traffic {
+			add(src, tr.Profile.ID, tr.RPS*mul/float64(len(sources)), 0)
+		}
+	}
+	if len(sources) == 0 { // 沒有來源 = 全部請求沒被接住
+		for _, st := range res.Profiles {
+			st.DropRPS = st.OfferedRPS
+		}
+	}
+
+	// 3. 依拓撲順序處理每個節點
+	for _, id := range s.order {
+		c := s.comps[id]
+		bs := in[id]
+		var total float64
+		for _, b := range bs {
+			total += b.rps
+		}
+
+		var passRPS, nodeLat float64
+		stat := NodeStat{ID: id, Type: c.Type, InRPS: total}
+		share := map[string]float64{}
+		if c.Type == component.TrafficSource {
+			passRPS = total
+		} else {
+			sp, inst := specOf(c)
+			capacity := sp.maxQPS * inst
+			offered := total*dt + s.backlog[id]
+			processed := math.Min(offered, capacity*dt)
+			backlog := offered - processed
+			dropped := math.Max(0, backlog-sp.maxQueue)
+			backlog -= dropped
+			s.backlog[id] = backlog
+			nodeLat = sp.baseLat
+			if capacity > 0 {
+				nodeLat += backlog / capacity * 1000
+			}
+			res.CostPerSec += sp.cost * inst
+			if dt > 0 {
+				passRPS = processed / dt
+				stat.DropRPS = dropped / dt
+			}
+			stat.Capacity, stat.Backlog, stat.MaxQueue, stat.LatencyMS = capacity, backlog, sp.maxQueue, nodeLat
+		}
+		// 各請求類型占比：本 tick 有流量用本 tick 的，否則沿用上次（積壓仍在消化）
+		if total > 0 {
+			for pid, b := range bs {
+				share[pid] = b.rps / total
+			}
+			s.share[id] = share
+		} else {
+			share = s.share[id]
+		}
+		res.Nodes = append(res.Nodes, stat)
+
+		for pid, frac := range share {
+			p, ok := profiles[pid]
+			if !ok {
+				continue
+			}
+			ps := res.Profiles[pid]
+			ps.DropRPS += stat.DropRPS * frac
+			out := passRPS * frac
+			if out <= 0 {
+				continue
+			}
+			lat := nodeLat
+			if b := bs[pid]; b != nil && b.rps > 0 {
+				lat += b.latSum / b.rps
+			}
+			if c.Type == component.Cache && p.Cacheable && !p.Write {
+				hit := out * num(c.Properties, "hit_rate", defaultHitRate)
+				ps.done(c.Type, hit, lat)
+				out -= hit
+			}
+			var next []design.Connection
+			for _, e := range s.out[id] {
+				if matches(e.TrafficType, p) {
+					next = append(next, e)
+				}
+			}
+			if len(next) == 0 {
+				if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
+					ps.DropRPS += out
+				} else {
+					ps.done(c.Type, out, lat)
+				}
+				continue
+			}
+			for _, e := range next {
+				r := out / float64(len(next))
+				add(e.ToID, pid, r, lat)
+				res.Edges = append(res.Edges, EdgeFlow{From: id, To: e.ToID, Profile: pid, RPS: r})
+			}
+		}
+	}
+
+	for _, ps := range res.Profiles {
+		if ps.DoneRPS > 0 {
+			ps.AvgLatencyMS = ps.latSum / ps.DoneRPS
+		}
+	}
+	s.spent += res.CostPerSec * dt
+	res.CostPerSec = round2(res.CostPerSec)
+	res.Spent = s.spent
+
+	// 4. 規則與勝負
+	for _, r := range s.rules {
+		ok, detail := r.Check(res)
+		st := RuleStatus{ID: r.ID, Text: r.Text, OK: ok, Detail: detail}
+		if ok {
+			delete(s.redSince, r.ID)
+		} else {
+			since, seen := s.redSince[r.ID]
+			if !seen {
+				since = s.t
+				s.redSince[r.ID] = since
+			}
+			st.GraceLeft = math.Max(0, s.level.GraceSec-(s.t-since))
+			if s.status == "running" && s.t-since > s.level.GraceSec {
+				s.status, s.failReason = "failed", r.Text+"："+detail
+			}
+		}
+		res.Rules = append(res.Rules, st)
+	}
+	if s.status == "running" && s.t >= s.level.DurationSec {
+		s.status = "won"
+	}
+	res.Status, res.FailReason = s.status, s.failReason
+	if s.status == "won" {
+		res.Stars = 1
+		if s.spent <= s.level.StarCost[1] {
+			res.Stars = 2
+		}
+		if s.spent <= s.level.StarCost[0] {
+			res.Stars = 3
+		}
+	}
+	return res
+}
+
+func (ps *ProfileStat) done(t component.Type, rps, lat float64) {
+	ps.DoneRPS += rps
+	ps.latSum += rps * lat
+	ps.DoneAt[t] += rps
+	ps.MaxLatencyMS = math.Max(ps.MaxLatencyMS, lat)
+}
+
+func (s *Sim) apply(ev Event) {
+	for _, id := range ev.Remove {
+		for i, r := range s.rules {
+			if r.ID == id {
+				s.rules = append(s.rules[:i], s.rules[i+1:]...)
+				delete(s.redSince, id)
+				break
+			}
+		}
+	}
+	s.rules = append(s.rules, ev.Add...)
+	for _, tr := range ev.Traffic {
+		merged := false
+		for i := range s.traffic {
+			if s.traffic[i].Profile.ID == tr.Profile.ID {
+				s.traffic[i].RPS += tr.RPS
+				merged = true
+			}
+		}
+		if !merged {
+			s.traffic = append(s.traffic, tr)
+		}
+	}
+	if ev.Meteor != nil {
+		s.meteorMul, s.meteorUntil = ev.Meteor.Multiplier, s.t+ev.Meteor.DurationSec
+	}
+}
+
+func round2(x float64) float64 { return math.Round(x*100) / 100 }
