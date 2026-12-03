@@ -78,6 +78,7 @@ func level1() *Level {
 		DurationSec: 300,
 		GraceSec:    15,
 		StarCost:    [2]float64{50, 60}, // 隕石前才加開第 2 台 → 約 $50 三星；提早常駐 2 台 → $53+ 二星
+		Growth:      &Growth{PerHappy: 0.002, PerUnhappy: 0.02, SlowMS: 500},
 		Components:  []component.Type{component.TrafficSource, component.WebServer, component.Database, component.Cache, component.LoadBalancer},
 		Events: []Event{
 			{AtSec: 0, Message: "你的部落格上線了！讀者開始來看文章。", Pause: true,

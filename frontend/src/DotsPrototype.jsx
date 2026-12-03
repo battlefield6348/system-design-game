@@ -7,6 +7,8 @@ const LEVEL_ID = 'blog';
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
+const MIN_INSIDE_SEC = 0.2; // 在節點內處理的最短顯示時間（純視覺，讓「進入節點」看得見）
+const RETURN_INSIDE_SEC = 0.1;
 const EYES_MAX_DOTS = 3000; // 點太多時省略眼睛，維持效能
 
 // Q 版配色：奶油底、粗描邊、粉彩
@@ -190,15 +192,20 @@ function Inner() {
       return ns && ns.in_rps > 0 ? ns.drop_rps / ns.in_rps : 0;
     };
 
-    // 依引擎結果決定一顆點抵達節點後的命運：被丟棄，或停留「節點延遲」那麼久（積壓越多停越久 → 自然擠成一團）
+    // 請求只帶「內容」（profile：路徑、讀寫），不帶目的地。
+    // 流程：抵達節點門口 →（可能被拒）→ 排隊 → 進入節點處理 → 由「這個節點」依自己的連線規則決定下一站。
     const arrive = (d, node) => {
-      d.path.push(node);
+      if (d.returning) { Object.assign(d, { state: 'inside', at: node, t: 0, dur: RETURN_INSIDE_SEC }); return; }
+      d.path.push(node); // 只用於回應沿原路折返，不影響去程決策
       if (Math.random() < dropProb(node)) { Object.assign(d, { state: 'dead', at: node, t: 0 }); return; }
       const ns = res.nodes.find((n) => n.id === node);
-      Object.assign(d, { state: 'wait', at: node, t: 0, wait: (ns?.latency_ms ?? 0) / 1000 });
+      const queueSec = ns?.capacity ? ns.backlog / ns.capacity : 0;
+      const serviceSec = Math.max(0, (ns?.latency_ms ?? 0) / 1000 - queueSec);
+      Object.assign(d, { state: 'queue', at: node, t: 0, wait: queueSec, dur: Math.max(MIN_INSIDE_SEC, serviceSec) });
     };
-    // 離開節點：依各出線流量比例往下走，或在此完成（例如快取命中）後折返
-    const leave = (d) => {
+
+    // 節點的路由決策：請求已經在節點裡面了，節點看它的內容，依出線流量比例送出，或在此完成（例如快取命中）
+    const route = (d) => {
       const node = d.at;
       const outs = res.edges.filter((e) => e.from === node && e.profile === d.profile);
       const outSum = outs.reduce((a, e) => a + e.rps, 0);
@@ -217,6 +224,13 @@ function Inner() {
         d.path.pop();
         Object.assign(d, { state: 'hop', from: node, to: d.path[d.path.length - 1], t: 0 });
       }
+    };
+
+    // 回應穿過節點後繼續往回走
+    const passBack = (d) => {
+      d.path.pop();
+      if (!d.path.length) d.state = 'done';
+      else Object.assign(d, { state: 'hop', from: d.at, to: d.path[d.path.length - 1], t: 0 });
     };
 
     const tick = (now) => {
@@ -243,20 +257,19 @@ function Inner() {
           spawnAcc[p.id] = (spawnAcc[p.id] ?? 0) + (res.profiles[p.id].offered_rps * dt) / res.scale;
           while (spawnAcc[p.id] >= 1) {
             spawnAcc[p.id] -= 1;
-            dots.push({ profile: p.id, color: p.color, path: ['u'], returning: false, jitter: Math.random(), state: 'wait', at: 'u', t: 0, wait: 0 });
+            const d = { profile: p.id, color: p.color, path: ['u'], returning: false, jitter: Math.random(), at: 'u' };
+            route(d); // 使用者端只知道入口（第一條線），之後每一站都由節點決定
+            dots.push(d);
           }
         }
         // 2. 推進每顆點
         for (const d of dots) {
           d.t += dt;
-          if (d.state === 'wait' && d.t >= d.wait) leave(d);
+          if (d.state === 'queue' && d.t >= d.wait) Object.assign(d, { state: 'inside', t: 0 });
+          else if (d.state === 'inside' && d.t >= d.dur) d.returning ? passBack(d) : route(d);
           else if (d.state === 'hop' && d.t >= (d.returning ? RETURN_HOP_SEC : HOP_SEC)) {
-            if (!d.returning) arrive(d, d.to);
-            else {
-              d.path.pop();
-              if (!d.path.length) d.state = 'done';
-              else Object.assign(d, { from: d.to, to: d.path[d.path.length - 1], t: 0 });
-            }
+            if (d.to === 'u') d.state = 'done'; // 回到使用者手上
+            else arrive(d, d.to);
           }
         }
         dots = dots.filter((d) => d.state !== 'done' && !(d.state === 'dead' && d.t > 0.7));
@@ -283,10 +296,17 @@ function Inner() {
           const ax = a.x + (d.returning ? -a.hw : a.hw), bx = b.x + (d.returning ? b.hw : -b.hw);
           x = ax + (bx - ax) * k;
           y = a.y + (b.y - a.y) * k + (d.jitter - 0.5) * 10 * zoom - Math.abs(Math.sin(now / 90 + d.jitter * 6)) * 5 * zoom; // 蹦蹦跳
-        } else if (d.state === 'wait') {
+        } else if (d.state === 'inside') {
+          // 在節點裡：從入口往下穿過肚子再到出口（回應則反方向）
           const p = centers[d.at];
           if (!p) continue;
-          const i = (waitIdx[d.at] = (waitIdx[d.at] ?? 0) + 1); // 排隊：在節點左側擠成一團、原地踏步
+          const k = Math.min(1, d.t / d.dur);
+          x = p.x + (d.returning ? 1 - 2 * k : 2 * k - 1) * p.hw;
+          y = p.y + Math.sin(k * Math.PI) * 34 * zoom;
+        } else if (d.state === 'queue') {
+          const p = centers[d.at];
+          if (!p) continue;
+          const i = (waitIdx[d.at] = (waitIdx[d.at] ?? 0) + 1); // 排隊：在節點門口擠成一團、原地踏步
           const ang = i * 2.4, r = (8 + Math.sqrt(i) * 7) * zoom;
           x = p.x - p.hw - 18 * zoom + Math.cos(ang) * r * 0.6;
           y = p.y + Math.sin(ang) * r - Math.abs(Math.sin(now / 120 + i)) * 2 * zoom;
@@ -385,6 +405,14 @@ function Inner() {
             </span>
           );
         })}
+        {ui && (() => { // 口碑：滿意度越高，之後來的人越多
+          const sat = ui.satisfaction, g = ui.growth_rps;
+          return (
+            <span style={{ ...pill, background: sat > 0.95 ? '#d9f7be' : sat > 0.7 ? '#fff1b8' : '#ffccc7' }}>
+              {sat > 0.95 ? '😍' : sat > 0.7 ? '😐' : '😡'} 滿意度 {(sat * 100).toFixed(0)}% · 人潮 {g > 0.005 ? '📈' : g < -0.005 ? '📉' : '➖'} {g >= 0 ? '+' : ''}{g.toFixed(2)}/秒
+            </span>
+          );
+        })()}
         <span style={pill}>💰 ${ui?.cost_per_sec?.toFixed(2) ?? '0.00'}/秒 · 已花 ${ui?.spent?.toFixed(1) ?? '0'}</span>
         <span style={{ ...pill, opacity: 0.6 }}>畫面上 {ui?.dots ?? 0} 隻 · 1 隻 = {ui?.scale ?? 1} 請求</span>
         {ui?.meteor && <b style={{ ...pill, background: '#ff7875', color: '#fff' }}>☄️ 隕石來襲！</b>}

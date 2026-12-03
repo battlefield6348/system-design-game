@@ -284,6 +284,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			ps.AvgLatencyMS = ps.latSum / ps.DoneRPS
 		}
 	}
+	s.grow(res, dt)
 	s.spent += res.CostPerSec * dt
 	res.CostPerSec = round2(res.CostPerSec)
 	res.Spent = s.spent
@@ -328,6 +329,30 @@ func (ps *ProfileStat) done(t component.Type, rps, lat float64) {
 	ps.latSum += rps * lat
 	ps.DoneAt[t] += rps
 	ps.MaxLatencyMS = math.Max(ps.MaxLatencyMS, lat)
+}
+
+// grow 依本 tick 的使用者體驗調整之後的流量（口碑效應）
+func (s *Sim) grow(res *TickResult, dt float64) {
+	g := s.level.Growth
+	var happyAll, offeredAll float64
+	for i := range s.traffic {
+		ps := res.Profiles[s.traffic[i].Profile.ID]
+		happy, unhappy := ps.DoneRPS, ps.DropRPS
+		if g != nil && ps.AvgLatencyMS > g.SlowMS {
+			happy, unhappy = 0, unhappy+happy
+		}
+		happyAll += happy
+		offeredAll += ps.OfferedRPS
+		if g != nil {
+			delta := happy*g.PerHappy - unhappy*g.PerUnhappy
+			res.GrowthRPS += delta
+			s.traffic[i].RPS = math.Max(0, s.traffic[i].RPS+delta*dt)
+		}
+	}
+	res.Satisfaction = 1
+	if offeredAll > 0 {
+		res.Satisfaction = math.Min(1, happyAll/offeredAll)
+	}
 }
 
 func (s *Sim) apply(ev Event) {

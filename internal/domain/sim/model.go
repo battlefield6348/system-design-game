@@ -26,6 +26,13 @@ type Meteor struct {
 	DurationSec float64 `json:"duration_sec"`
 }
 
+// Growth 是口碑效應：滿意的請求帶來更多流量，不滿意的趕走使用者
+type Growth struct {
+	PerHappy   float64 `json:"per_happy"`   // 每個滿意請求增加的 RPS
+	PerUnhappy float64 `json:"per_unhappy"` // 每個不滿意請求（丟棄或太慢）減少的 RPS
+	SlowMS     float64 `json:"slow_ms"`     // 平均延遲超過此值，完成的請求也算不滿意
+}
+
 // Rule 是一條需求；在被移除前每個 tick 都要通過
 type Rule struct {
 	ID    string                                       `json:"id"`
@@ -49,8 +56,9 @@ type Level struct {
 	ID          string           `json:"id"`
 	Title       string           `json:"title"`
 	DurationSec float64          `json:"duration_sec"`
-	GraceSec    float64          `json:"grace_sec"`  // 規則紅燈可容忍秒數
-	StarCost    [2]float64       `json:"star_cost"`  // 總花費 ≤ [0] 三星、≤ [1] 二星
+	GraceSec    float64          `json:"grace_sec"` // 規則紅燈可容忍秒數
+	StarCost    [2]float64       `json:"star_cost"` // 總花費 ≤ [0] 三星、≤ [1] 二星
+	Growth      *Growth          `json:"growth,omitempty"`
 	Components  []component.Type `json:"components"` // 可用組件
 	Events      []Event          `json:"events"`
 }
@@ -105,9 +113,12 @@ type TickResult struct {
 	CostPerSec float64                 `json:"cost_per_sec"`
 	Spent      float64                 `json:"spent"`
 	Meteor     bool                    `json:"meteor"`
-	Rules      []RuleStatus            `json:"rules"`
-	Fired      []Event                 `json:"fired"`  // 本 tick 觸發的事件
-	Status     string                  `json:"status"` // running | failed | won
-	FailReason string                  `json:"fail_reason,omitempty"`
-	Stars      int                     `json:"stars,omitempty"`
+	// Satisfaction = 滿意請求 / 送出請求（0~1）；GrowthRPS = 本秒口碑造成的流量變化
+	Satisfaction float64      `json:"satisfaction"`
+	GrowthRPS    float64      `json:"growth_rps"`
+	Rules        []RuleStatus `json:"rules"`
+	Fired        []Event      `json:"fired"`  // 本 tick 觸發的事件
+	Status       string       `json:"status"` // running | failed | won
+	FailReason   string       `json:"fail_reason,omitempty"`
+	Stars        int          `json:"stars,omitempty"`
 }

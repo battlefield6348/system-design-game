@@ -223,3 +223,27 @@ func TestLevel1ScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
 		t.Fatalf("got %s stars=%d spent=%.2f %s", r.Status, r.Stars, r.Spent, r.FailReason)
 	}
 }
+
+func TestGrowthHappyGrowsUnhappyShrinks(t *testing.T) {
+	d := &design.Design{
+		Components:  []component.Component{comp("u", component.TrafficSource, nil), comp("s", component.WebServer, nil)},
+		Connections: []design.Connection{conn("u", "s", "")},
+	}
+	g := &Growth{PerHappy: 0.01, PerUnhappy: 0.05, SlowMS: 500}
+
+	// 10 rps 進容量 40：全部滿意 → 流量成長（每秒 +10×0.01 = +0.1 rps，60 秒後約 18 rps）
+	l := trafficLevel(Traffic{readPost, 10})
+	l.Growth = g
+	r := run(t, l, d, 60)
+	if got := r.Profiles[readPost.ID].OfferedRPS; got < 15 || r.Satisfaction < 0.99 {
+		t.Fatalf("happy users should bring more traffic, got %.1f rps sat=%.2f", got, r.Satisfaction)
+	}
+
+	// 100 rps 進容量 40：大量丟棄 → 使用者流失，最後穩定在伺服器撐得住附近
+	l = trafficLevel(Traffic{readPost, 100})
+	l.Growth = g
+	r = run(t, l, d, 120)
+	if got := r.Profiles[readPost.ID].OfferedRPS; got > 60 {
+		t.Fatalf("unhappy users should leave, got %.1f rps", got)
+	}
+}
