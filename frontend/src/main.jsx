@@ -6,6 +6,6 @@ import DotsPrototype from './DotsPrototype.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {new URLSearchParams(location.search).has('proto') ? <DotsPrototype /> : <App />}
+    {new URLSearchParams(location.search).has('legacy') ? <App /> : <DotsPrototype />}
   </StrictMode>,
 )

@@ -1,4 +1,4 @@
-// v2 原型：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。用 ?proto=dots 開啟。規格見 DESIGN_V2.md。
+// v2 遊戲畫面（預設首頁，舊畫面用 ?legacy）：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。規格見 DESIGN_V2.md。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, ReactFlowProvider, Background, Handle, Position, useNodesState, useReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
