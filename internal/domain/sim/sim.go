@@ -31,6 +31,8 @@ type Sim struct {
 	out     map[string][]design.Connection
 	backlog map[string]float64
 	share   map[string]map[string]float64 // 節點上次各請求類型占比（無新流量時用來分配積壓）
+	inst    map[string][]*instance        // 伺服器節點的每台機器（跑哪個版本、是否部署中）
+	latest  Code                          // 最新買到的程式碼版本
 
 	t           float64
 	fired       int
@@ -46,7 +48,7 @@ type Sim struct {
 
 // New 建立一場關卡
 func New(level *Level, d *design.Design) (*Sim, error) {
-	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, redSince: map[string]float64{}, status: "running"}
+	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, status: "running"}
 	return s, s.SetDesign(d)
 }
 
@@ -85,6 +87,11 @@ func (s *Sim) SetDesign(d *design.Design) error {
 		}
 		if !progressed {
 			return fmt.Errorf("架構中有循環連線")
+		}
+	}
+	for id := range s.inst {
+		if comps[id].Type != component.WebServer {
+			delete(s.inst, id) // 伺服器被移除，機器與版本一起消失
 		}
 	}
 	s.design, s.comps, s.out, s.order = d, comps, out, order
@@ -201,32 +208,8 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			total += b.rps
 		}
 
-		var passRPS, nodeLat float64
-		stat := NodeStat{ID: id, Type: c.Type, InRPS: total}
-		share := map[string]float64{}
-		if c.Type == component.TrafficSource {
-			passRPS = total
-		} else {
-			sp, inst := specOf(c)
-			capacity := sp.maxQPS * inst
-			offered := total*dt + s.backlog[id]
-			processed := math.Min(offered, capacity*dt)
-			backlog := offered - processed
-			dropped := math.Max(0, backlog-sp.maxQueue)
-			backlog -= dropped
-			s.backlog[id] = backlog
-			nodeLat = sp.baseLat
-			if capacity > 0 {
-				nodeLat += backlog / capacity * 1000
-			}
-			res.CostPerSec += sp.cost * inst
-			if dt > 0 {
-				passRPS = processed / dt
-				stat.DropRPS = dropped / dt
-			}
-			stat.Capacity, stat.Backlog, stat.MaxQueue, stat.LatencyMS = capacity, backlog, sp.maxQueue, nodeLat
-		}
 		// 各請求類型占比：本 tick 有流量用本 tick 的，否則沿用上次（積壓仍在消化）
+		share := map[string]float64{}
 		if total > 0 {
 			for pid, b := range bs {
 				share[pid] = b.rps / total
@@ -234,6 +217,44 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			s.share[id] = share
 		} else {
 			share = s.share[id]
+		}
+
+		var passRPS, queueLat float64
+		nodeLat := map[string]float64{} // 各請求類型在此節點的基礎延遲（不含排隊）
+		stat := NodeStat{ID: id, Type: c.Type, InRPS: total}
+		if c.Type == component.TrafficSource {
+			passRPS = total
+		} else {
+			sp, inst := specOf(c)
+			capacity := sp.maxQPS * inst
+			if c.Type == component.WebServer {
+				capacity, nodeLat, stat.Instances = s.serverCapacity(id, sp, int(inst), share)
+			} else {
+				for pid := range share {
+					nodeLat[pid] = sp.baseLat
+				}
+			}
+			offered := total*dt + s.backlog[id]
+			processed := math.Min(offered, capacity*dt)
+			backlog := offered - processed
+			dropped := math.Max(0, backlog-sp.maxQueue)
+			backlog -= dropped
+			s.backlog[id] = backlog
+			if capacity > 0 {
+				queueLat = backlog / capacity * 1000
+			}
+			res.CostPerSec += sp.cost * inst
+			if dt > 0 {
+				passRPS = processed / dt
+				stat.DropRPS = dropped / dt
+			}
+			stat.Capacity, stat.Backlog, stat.MaxQueue, stat.LatencyMS = capacity, backlog, sp.maxQueue, queueLat
+			for pid, f := range share {
+				stat.LatencyMS += f * nodeLat[pid]
+			}
+			if len(share) == 0 {
+				stat.LatencyMS += sp.baseLat
+			}
 		}
 		res.Nodes = append(res.Nodes, stat)
 
@@ -248,7 +269,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if out <= 0 {
 				continue
 			}
-			lat := nodeLat
+			lat := nodeLat[pid] + queueLat
 			if b := bs[pid]; b != nil && b.rps > 0 {
 				lat += b.latSum / b.rps
 			}
@@ -288,6 +309,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 	s.spent += res.CostPerSec * dt
 	res.CostPerSec = round2(res.CostPerSec)
 	res.Spent = s.spent
+	res.Code = s.latest
 
 	// 4. 規則與勝負
 	for _, r := range s.rules {

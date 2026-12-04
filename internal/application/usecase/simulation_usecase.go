@@ -47,3 +47,19 @@ func (uc *SimulationUseCase) Tick(dt float64) (*sim.TickResult, error) {
 	}
 	return uc.current.Tick(dt), nil
 }
+
+// BuyCode 花錢升級某類請求的程式碼（請更高級的工程師）
+func (uc *SimulationUseCase) BuyCode(profile string, tier sim.Tier) error {
+	if uc.current == nil {
+		return errNotStarted
+	}
+	return uc.current.BuyCode(profile, tier)
+}
+
+// Deploy 把最新程式碼部署到伺服器節點的指定機器
+func (uc *SimulationUseCase) Deploy(node string, idx []int) error {
+	if uc.current == nil {
+		return errNotStarted
+	}
+	return uc.current.Deploy(node, idx)
+}

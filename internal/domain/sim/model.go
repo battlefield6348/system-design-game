@@ -81,6 +81,7 @@ type NodeStat struct {
 	MaxQueue  float64        `json:"max_queue"`
 	DropRPS   float64        `json:"drop_rps"`
 	LatencyMS float64        `json:"latency_ms"`
+	Instances []InstanceStat `json:"instances,omitempty"` // 僅伺服器：每台跑的版本與部署狀態
 }
 
 // ProfileStat 是某類請求本 tick 的端到端統計
@@ -112,6 +113,7 @@ type TickResult struct {
 	Edges      []EdgeFlow              `json:"edges"`
 	CostPerSec float64                 `json:"cost_per_sec"`
 	Spent      float64                 `json:"spent"`
+	Code       Code                    `json:"code"` // 最新買到的程式碼版本（尚未部署的也算）
 	Meteor     bool                    `json:"meteor"`
 	// Satisfaction = 滿意請求 / 送出請求（0~1）；GrowthRPS = 本秒口碑造成的流量變化
 	Satisfaction float64      `json:"satisfaction"`

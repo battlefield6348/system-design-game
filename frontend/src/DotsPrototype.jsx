@@ -21,6 +21,16 @@ const NODE_POS = {
   db: { x: 800, y: 260, label: '資料庫', icon: '🗄️', bg: '#d9f7be' },
 };
 
+// 程式碼等級（與 internal/domain/sim/code.go 的 tiers 同步）：花錢請越高級的工程師，處理請求越快
+const TIERS = {
+  low: { name: '實習生', short: '低', price: 0, color: '#ffccc7' },
+  mid: { name: '一般工程師', short: '中', price: 4, color: '#fff1b8' },
+  high: { name: '資深工程師', short: '高', price: 10, color: '#d9f7be' },
+};
+const NEXT_TIER = { low: 'mid', mid: 'high' };
+const tierOf = (code, pid) => code?.[pid] ?? 'low';
+const sameCode = (a, b) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].every((k) => tierOf(a, k) === tierOf(b, k));
+
 // 依負載決定表情：沒流量睡覺、正常開心、吃緊冒汗、丟請求暈倒
 function moodOf(stat, isSource, unhappyUsers) {
   if (isSource) return unhappyUsers ? 'dizzy' : 'happy';
@@ -70,15 +80,39 @@ function CuteNode({ id, data }) {
             <div style={{ width: `${load * 100}%`, height: '100%', background: load > 0.85 ? '#ff7875' : load > 0.6 ? '#ffc53d' : '#73d13d' }} />
           </div>
         )}
-        {data.count > 1 && <div style={{ position: 'absolute', right: -10, top: -6, background: '#fff', border: `2px solid ${INK}`, borderRadius: 12, padding: '0 6px', fontSize: 13, color: INK }}>×{data.count}</div>}
+        {data.count > 1 && !data.instances?.length && <div style={{ position: 'absolute', right: -10, top: -6, background: '#fff', border: `2px solid ${INK}`, borderRadius: 12, padding: '0 6px', fontSize: 13, color: INK }}>×{data.count}</div>}
       </div>
       <div style={{ marginTop: 8, display: 'inline-block', padding: '2px 10px', borderRadius: 12, background: '#fff', border: `2px solid ${INK}`, color: INK, fontSize: 13 }}>{p.label}</div>
+      {data.instances?.length > 0 && <Machines data={data} />}
       <Handle type="target" position={Position.Left} style={{ ...handle, top: 52 }} />
       <Handle type="source" position={Position.Right} style={{ ...handle, top: 52 }} />
     </div>
   );
 }
 const nodeTypes = { cute: CuteNode };
+
+// 伺服器裡的每台機器：顯示跑的版本；點一台＝只部署這台（滾動部署），「全部部署」＝一起換（會停機）
+function Machines({ data }) {
+  const stale = data.instances.map((m, i) => (m.deploy_left > 0 || sameCode(m.code, data.latest) ? -1 : i)).filter((i) => i >= 0);
+  const chip = { minWidth: 22, padding: '1px 4px', borderRadius: 8, border: `2px solid ${INK}`, fontSize: 11, color: INK, fontFamily: FONT, cursor: 'pointer' };
+  return (
+    <div className="nodrag" style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 3, justifyContent: 'center', width: 160, marginLeft: -20 }}>
+      {data.instances.map((m, i) => {
+        const deploying = m.deploy_left > 0;
+        const outdated = !deploying && stale.includes(i);
+        const tiers = data.profiles.map((p) => TIERS[tierOf(m.code, p.id)].short).join('');
+        return (
+          <button key={i} style={{ ...chip, background: deploying ? '#d6e4ff' : outdated ? '#fff' : '#d9f7be', borderStyle: outdated ? 'dashed' : 'solid' }}
+            title={deploying ? '部署中，暫停接客' : outdated ? '舊版本，點一下部署最新程式碼' : '已是最新版本'}
+            disabled={deploying || !outdated} onClick={() => data.onDeploy([i])}>
+            {deploying ? `🚀${Math.ceil(m.deploy_left)}` : `${outdated ? '⬆' : ''}${tiers}`}
+          </button>
+        );
+      })}
+      {stale.length > 0 && <button style={{ ...chip, background: '#ffd666' }} title="所有舊版本機器一起部署，期間不接客" onClick={() => data.onDeploy(stale)}>🚀全部</button>}
+    </div>
+  );
+}
 
 // 玩家的架構選擇 → 引擎吃的 Design JSON
 function buildDesign(a) {
@@ -140,7 +174,13 @@ function Inner() {
     return nodes.map((n) => {
       const stat = ui?.nodes?.find((x) => x.id === n.id);
       const count = n.id === 's' ? arch.servers : n.id === 'db' ? arch.dbs : 1;
-      return { ...n, data: { stat, count, mood: moodOf(stat, n.id === 'u', unhappy) } };
+      return {
+        ...n, data: {
+          stat, count, mood: moodOf(stat, n.id === 'u', unhappy),
+          instances: stat?.instances, latest: ui?.code, profiles: ui?.profile_def ?? [],
+          onDeploy: (idx) => setErr(window.goSimDeploy(n.id, JSON.stringify(idx)) ?? ''),
+        },
+      };
     });
   }, [nodes, ui, arch]);
 
@@ -394,6 +434,17 @@ function Inner() {
         {toggle('⚡ 快取', arch.cache, (v) => set({ cache: v }))}
         {toggle('🗄️ 資料庫', arch.db, (v) => set({ db: v }))}
         {arch.db && stepper('🗄️', arch.dbs, () => set({ dbs: Math.max(1, arch.dbs - 1) }), () => set({ dbs: arch.dbs + 1 }))}
+        <span style={{ width: 2, alignSelf: 'stretch', background: INK, opacity: 0.3 }} />
+        {(ui?.profile_def ?? []).map((p) => { // 花錢請工程師升級某類請求的程式碼；買了要部署到伺服器才生效
+          const cur = tierOf(ui.code, p.id), next = NEXT_TIER[cur];
+          return (
+            <button key={p.id} style={{ ...btn, background: TIERS[cur].color }} disabled={!next || over}
+              title={next ? `請${TIERS[next].name}重寫「${p.name}」：處理更快，買完要部署` : '已是最好的程式碼'}
+              onClick={() => setErr(window.goSimBuyCode(p.id, next) ?? '')}>
+              👷 {p.name}：{TIERS[cur].short}{next ? ` → ${TIERS[next].short} $${TIERS[next].price - TIERS[cur].price}` : ' ✔'}
+            </button>
+          );
+        })}
       </div>
       <div style={{ padding: '8px 14px', display: 'flex', gap: 10, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums', borderBottom: `2px dashed ${INK}55` }}>
         {(ui?.profile_def ?? []).map((p) => {

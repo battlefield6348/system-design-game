@@ -247,3 +247,78 @@ func TestGrowthHappyGrowsUnhappyShrinks(t *testing.T) {
 		t.Fatalf("unhappy users should leave, got %.1f rps", got)
 	}
 }
+
+func serverDesign(instances int) *design.Design {
+	return &design.Design{
+		Components:  []component.Component{comp("u", component.TrafficSource, nil), comp("s", component.WebServer, component.Metadata{"instances": instances})},
+		Connections: []design.Connection{conn("u", "s", "")},
+	}
+}
+
+func step(s *Sim, secs float64) (r *TickResult) {
+	for i := 0; i < int(secs*10+0.5); i++ {
+		r = s.Tick(0.1)
+	}
+	return r
+}
+
+func nodeStat(r *TickResult, id string) NodeStat {
+	for _, n := range r.Nodes {
+		if n.ID == id {
+			return n
+		}
+	}
+	return NodeStat{}
+}
+
+func TestCodeMustBeDeployedAndDeployTakesServerOffline(t *testing.T) {
+	s, _ := New(trafficLevel(Traffic{readPost, 10}), serverDesign(2))
+	step(s, 1)
+	if err := s.BuyCode(readPost.ID, High); err != nil {
+		t.Fatal(err)
+	}
+	r := step(s, 1)
+	if !near(nodeStat(r, "s").Capacity, 80) || !near(r.Spent, 10+0.1*2) { // 買了但還沒部署：容量不變，花費一次性 +$10
+		t.Fatalf("cap=%v spent=%v", nodeStat(r, "s").Capacity, r.Spent)
+	}
+	if err := s.Deploy("s", []int{0}); err != nil { // 滾動部署：先換第 1 台
+		t.Fatal(err)
+	}
+	r = step(s, 1)
+	if ns := nodeStat(r, "s"); !near(ns.Capacity, 40) || ns.Instances[0].DeployLeft <= 0 {
+		t.Fatalf("deploying instance should be offline: %+v", ns)
+	}
+	r = step(s, DeploySec)
+	if ns := nodeStat(r, "s"); !near(ns.Capacity, 40*2.5+40) || ns.Instances[0].Code[readPost.ID] != High || ns.Instances[1].Code != nil {
+		t.Fatalf("after deploy: %+v", ns)
+	}
+	if ps := r.Profiles[readPost.ID]; !near(ps.AvgLatencyMS, 30*(100*0.5+40*1)/140) { // 延遲依各台容量加權
+		t.Fatalf("latency %v", ps.AvgLatencyMS)
+	}
+}
+
+func TestCodeEfficiencyPerRequestType(t *testing.T) {
+	s, _ := New(trafficLevel(Traffic{readPost, 10}, Traffic{writeComment, 10}), serverDesign(1))
+	step(s, 0.1) // 時間軸第 0 秒的事件才會帶入流量
+	if err := s.BuyCode(readPost.ID, High); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BuyCode(readPost.ID, Mid); err == nil {
+		t.Fatal("downgrade should be rejected")
+	}
+	s.Deploy("s", []int{0})
+	r := step(s, DeploySec+5) // 唯一一台在部署＝停機，積壓要幾秒才消化完
+	// 讀寫各半：每個請求平均耗時 0.5/2.5 + 0.5/1 = 0.7 個基準請求
+	if ns := nodeStat(r, "s"); !near(ns.Capacity, 40/0.7) {
+		t.Fatalf("cap %v", ns.Capacity)
+	}
+	if !near(r.Profiles[readPost.ID].AvgLatencyMS, 15) || !near(r.Profiles[writeComment.ID].AvgLatencyMS, 30) {
+		t.Fatalf("read %v write %v", r.Profiles[readPost.ID].AvgLatencyMS, r.Profiles[writeComment.ID].AvgLatencyMS)
+	}
+	if err := s.Deploy("s", []int{1}); err == nil {
+		t.Fatal("deploy to missing instance should fail")
+	}
+	if err := s.Deploy("u", []int{0}); err == nil {
+		t.Fatal("deploy to non-server should fail")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"system-design-game/internal/application/usecase"
 	"system-design-game/internal/domain/design"
 	"system-design-game/internal/domain/engine"
+	"system-design-game/internal/domain/sim"
 	"system-design-game/internal/infrastructure/persistence"
 )
 
@@ -45,6 +46,8 @@ func main() {
 	js.Global().Set("goSimStart", js.FuncOf(simStart))
 	js.Global().Set("goSimSetDesign", js.FuncOf(simSetDesign))
 	js.Global().Set("goSimTick", js.FuncOf(simTick))
+	js.Global().Set("goSimBuyCode", js.FuncOf(simBuyCode))
+	js.Global().Set("goSimDeploy", js.FuncOf(simDeploy))
 
 	fmt.Println("Wasm 模組已載入 (Clean Architecture 模式)")
 
@@ -157,4 +160,30 @@ func simTick(this js.Value, args []js.Value) interface{} {
 	}
 	b, _ := json.Marshal(res)
 	return string(b)
+}
+
+// goSimBuyCode(profileID, tier) → 錯誤訊息或 null；tier = low | mid | high
+func simBuyCode(this js.Value, args []js.Value) interface{} {
+	if len(args) < 2 {
+		return "需要請求類型與等級"
+	}
+	if err := simUC.BuyCode(args[0].String(), sim.Tier(args[1].String())); err != nil {
+		return err.Error()
+	}
+	return nil
+}
+
+// goSimDeploy(nodeID, instanceIndexesJSON) → 錯誤訊息或 null；例如 goSimDeploy("s", "[0,1]")
+func simDeploy(this js.Value, args []js.Value) interface{} {
+	if len(args) < 2 {
+		return "需要節點與機器編號"
+	}
+	var idx []int
+	if err := json.Unmarshal([]byte(args[1].String()), &idx); err != nil {
+		return "解析機器編號失敗: " + err.Error()
+	}
+	if err := simUC.Deploy(args[0].String(), idx); err != nil {
+		return err.Error()
+	}
+	return nil
 }
