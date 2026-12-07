@@ -66,3 +66,7 @@ button:focus-visible {
     background-color: #f9f9f9;
   }
 }
+
+/* 機器圖形就是拉管線的出口：游標變十字，滑過時出現虛線框 */
+.pipe-grip { cursor: crosshair; }
+.pipe-grip:hover { outline: 1.5px dashed #4257d8; outline-offset: 2px; }

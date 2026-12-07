@@ -132,9 +132,8 @@ function GlyphNode({ id, data }) {
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => updateNodeInternals(id), [id, g.cy, g.hw, updateNodeInternals]); // 換規格後接點位置變了，要請 React Flow 重新量測
   const down = data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0);
-  // 拉管線：從右上角的小圓點拖到別的元件身上放開；入口點在元件中心（看不見），管線本身會自動接在外緣
-  const hx = data.type === 'TRAFFIC_SOURCE' ? FUNNEL.rimHalf : g.hw;
-  const out = { left: NODE_W / 2 + hx, top: g.seat + 2, right: 'auto', transform: 'translate(-50%, -50%)', width: 12, height: 12, background: CARD, border: `2px solid ${INK}` };
+  // 拉管線：直接從機器圖形拖到別的元件身上放開（整個圖形就是出口）；移動元件改拖下方標籤
+  const out = { left: NODE_W / 2, top: (g.seat + g.bottom) / 2, right: 'auto', transform: 'translate(-50%, -50%)', width: g.w + 12, height: g.h + 12, minWidth: 0, minHeight: 0, borderRadius: 8, background: 'transparent', border: 'none' };
   const into = { left: NODE_W / 2, top: g.cy, right: 'auto', transform: 'translate(-50%, -50%)', width: 1, height: 1, minWidth: 0, minHeight: 0, opacity: 0 };
   const led = down ? CARD : s?.in_rps ? loadColor(load) : CARD;
   return (
@@ -143,17 +142,19 @@ function GlyphNode({ id, data }) {
         <Glyph type={data.type} g={g} led={led} />
         {data.count > 1 && <text x={NODE_W / 2 + g.hw + 8} y={g.seat + 10} fontFamily={MONO} fontSize="14" fontWeight="700" fill={INK}>×{data.count}</text>}
       </svg>
+      <div className="node-drag" title="拖曳移動" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'grab' }}>
       <span style={{ fontFamily: MONO, fontSize: 9, fontWeight: 700, letterSpacing: 1.5, color: '#fff', background: (TYPE_COLOR[data.type] ?? TYPE_COLOR.TRAFFIC_SOURCE).tag, padding: '1px 7px', borderRadius: 3, marginTop: 6 }}>{TYPE_TAG[data.type] ?? data.type}</span>
       <span style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>{p.label}{data.size && <span style={{ color: MUTED, fontWeight: 400 }}> · {data.size}</span>}</span>
       <span style={{ fontFamily: MONO, fontSize: 11, marginTop: 2, color: down ? MUTED : s?.drop_rps > 0.01 ? ACCENT : MUTED }}>
         {down ? '重啟中…' : id === 'u' ? `${(s?.in_rps ?? 0).toFixed(1)} req/s` : s ? (s.drop_rps > 0.01 ? `丟 ${s.drop_rps.toFixed(1)}/s` : `${Math.round(load * 100)}% · ${s.latency_ms.toFixed(0)}ms`) : '—'}
       </span>
+      </div>
       {id !== 'u' && <span style={{ width: 64, height: 6, marginTop: 4, border: `1px solid ${LINE}`, borderRadius: 3, overflow: 'hidden', background: CARD }}>
         <span style={{ display: 'block', width: `${load * 100}%`, height: '100%', background: loadColor(load), transition: 'width 0.25s' }} />
       </span>}
       {data.instances?.length > 0 && <Machines data={data} />}
       {id !== 'u' && <Handle type="target" position={Position.Left} style={into} />}
-      <Handle type="source" position={Position.Right} style={out} title="拖到另一個元件，拉出管線" />
+      <Handle type="source" position={Position.Right} className="pipe-grip" style={out} title="拖到另一個元件，拉出管線" />
     </div>
   );
 }
@@ -284,7 +285,7 @@ function Help({ components, onClose }) {
         {row('評分', '三顆星各自獨立：過關、總花費不超過門檻、整場滿意度達標。滿意度是準時完成的請求占全部請求的比例，被丟棄或太慢都算不滿意。門檻寫在右側「評分」。')}
         {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）。變淡彈開的球是被丟棄的請求。')}
         {row('入口', '所有請求從畫面上方落進入口，再沿管線送進系統。')}
-        {row('管線', '從元件右上角的圓點拖到另一個元件建立。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
+        {row('管線', '按住元件圖形拖到另一個元件放開即可建立；要移動元件請拖它下方的名稱。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
         {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
         {row('機器規格', 'S／M／L／XL 決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，機器要停機重啟。')}
         {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
@@ -367,7 +368,7 @@ function Inner() {
   // 節點跟著架構增減，保留玩家拖過的位置
   useEffect(() => {
     setNodes((prev) => design.components.map((c) => prev.find((n) => n.id === c.id) ?? {
-      id: c.id, type: 'glyph', position: { x: NODE_POS[c.id].x, y: NODE_POS[c.id].y }, data: {},
+      id: c.id, type: 'glyph', dragHandle: '.node-drag', position: { x: NODE_POS[c.id].x, y: NODE_POS[c.id].y }, data: {},
     }));
   }, [design, setNodes]);
 
