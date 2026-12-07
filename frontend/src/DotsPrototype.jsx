@@ -381,7 +381,7 @@ function Help({ components, onClose }) {
         {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
         {row('預告', '重大事件發生前，左下角會出現預告並倒數；事件帶來的流量會在幾十秒內慢慢爬升。遊戲不會自己暫停。')}
         {row('存檔', '一章是一場連續的遊戲，架構會一路延續。每段情境開頭自動存檔；失敗時可以帶著當時的架構回到存檔點重來，或整章重來。')}
-        {row('時間', '按「開始」後開始計時，可隨時暫停、切換倍速或重來。開始前調整都不用停機。')}
+        {row('時間', '按「開始」後開始計時，可隨時暫停（空白鍵）、切換倍速或重來；暫停時點請求球可看它的詳細資訊。開始前調整都不用停機。')}
         <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
           <button onClick={onClose} style={{ padding: '6px 16px', background: HI, color: '#fff', border: `1px solid ${HI}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13, fontWeight: 600 }}>開始</button>
         </div>
@@ -860,6 +860,15 @@ function Inner() {
   );
   const divider = <span style={{ width: 1, alignSelf: 'stretch', background: LINE }} />;
   const over = ui && ui.status !== 'running';
+  useEffect(() => { // 空白鍵暫停／繼續（輸入框裡打字不算）
+    const onKey = (e) => {
+      if (e.code !== 'Space' || e.repeat || over || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+      e.preventDefault(); // 也擋掉焦點按鈕被空白鍵觸發，避免切兩次
+      setPaused((p) => !p); setBanner(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [over]);
   const dropPart = (e) => {
     const pt = PARTS.find((x) => x.type === e.dataTransfer.getData('application/sdg-part'));
     if (!pt) return;
