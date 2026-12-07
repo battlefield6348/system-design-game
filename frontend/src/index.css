@@ -80,3 +80,7 @@ button:focus-visible {
 .part-card { transition: transform 0.12s, box-shadow 0.12s; }
 .part-card[draggable="true"]:hover { transform: translateY(-2px); box-shadow: 0 5px 0 rgba(0,0,0,0.14) !important; }
 .part-card[draggable="true"]:active { transform: translateY(1px); box-shadow: 0 1px 0 rgba(0,0,0,0.12) !important; }
+
+/* 節點方框比圖形大很多（上方透明），只讓圖形、名稱、選單接收滑鼠，免得擋住後面的管線 */
+.react-flow__node-glyph { pointer-events: none !important; }
+.react-flow__node-glyph .pipe-grip, .react-flow__node-glyph .node-drag, .react-flow__node-glyph .nodrag { pointer-events: all; }

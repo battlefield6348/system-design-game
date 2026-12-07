@@ -245,6 +245,11 @@ function pipeGeom(a, b, bend) {
 function PipeEdge({ source, target, data }) {
   const { screenToFlowPosition } = useReactFlow();
   const a = anchorOf(useInternalNode(source)), b = anchorOf(useInternalNode(target));
+  // 標籤平常收起，免得壓到節點文字；滑到管線上才出現（離開稍等一下，讓游標移得到標籤上）
+  const [hover, setHover] = useState(false);
+  const leave = useRef(0);
+  const enter = () => { clearTimeout(leave.current); setHover(true); };
+  const exit = () => { leave.current = setTimeout(() => setHover(false), 300); };
   if (!a || !b) return null;
   const { p0, p1, p2, mid } = pipeGeom(a, b, data.bend);
   const { x: px, y: py } = bezier(p0, p1, p2, 0.5); // 拖曳點（曲線中點）
@@ -263,22 +268,22 @@ function PipeEdge({ source, target, data }) {
   const at = (x, y) => ({ position: 'absolute', pointerEvents: 'all', transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` });
   return (
     <>
-      <path d={d} fill="none" stroke="transparent" strokeWidth={22} />
+      <path d={d} fill="none" stroke="transparent" strokeWidth={22} style={{ pointerEvents: 'stroke' }} onPointerEnter={enter} onPointerLeave={exit} />
       <path d={d} fill="none" stroke="#e6e6e1" strokeWidth={12} strokeLinecap="round" />
       <path d={d} fill="none" stroke="#c9c9c2" strokeWidth={1} strokeDasharray="3 5" />
       <EdgeLabelRenderer>
-        <div className="nodrag nopan" title="拖曳調整曲線；雙擊恢復直線" onPointerDown={startBend} onDoubleClick={(e) => { e.stopPropagation(); data.onBend(null); }}
+        <div className="nodrag nopan" title="拖曳調整曲線；雙擊恢復直線" onPointerDown={startBend} onPointerEnter={enter} onPointerLeave={exit} onDoubleClick={(e) => { e.stopPropagation(); data.onBend(null); }}
           style={{ ...at(px, py), width: 10, height: 10, borderRadius: 5, background: CARD, border: `1.5px solid ${MUTED}`, cursor: 'grab' }} />
-        <span className="nodrag nopan" style={{ ...at(px, py - 18), display: 'inline-flex', fontFamily: FONT, fontSize: 11, fontWeight: 600, background: CARD, border: `1px solid ${LINE}`, borderRadius: 4, overflow: 'hidden' }}>
+        {(hover || data.traffic) && <span className="nodrag nopan" onPointerEnter={enter} onPointerLeave={exit} style={{ ...at(px, py - 18), zIndex: hover ? 10 : 0, display: 'inline-flex', fontFamily: FONT, fontSize: 11, fontWeight: 600, background: CARD, border: `1px solid ${LINE}`, borderRadius: 4, overflow: 'hidden' }}>
           <button title="點一下切換：全部 → 讀 → 寫" onClick={data.onCycle}
             style={{ cursor: 'pointer', font: 'inherit', color: data.traffic ? INK : MUTED, padding: '0 6px', background: 'none', border: 'none' }}>
             {TRAFFIC_LABEL[data.traffic]}
           </button>
-          <button title="刪除這條管線" onClick={data.onRemove}
+          {hover && <button title="刪除這條管線" onClick={data.onRemove}
             style={{ cursor: 'pointer', font: 'inherit', color: MUTED, padding: '0 5px', background: 'none', border: 'none', borderLeft: `1px solid ${LINE}` }}>
             ×
-          </button>
-        </span>
+          </button>}
+        </span>}
       </EdgeLabelRenderer>
     </>
   );
@@ -348,7 +353,7 @@ function Help({ components, onClose }) {
         {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）。變淡彈開的球是被丟棄的請求。')}
         {row('入口', '所有請求從畫面上方落進入口，再沿管線送進系統。')}
         {row('元件', '從畫布左側的元件托盤把卡片拖進畫布放置，或點一下放到預設位置，同一種可以放很多台。點一下畫布上的元件可以換規格或移除（也可以按 Backspace）。')}
-        {row('管線', '按住元件圖形拖到另一個元件放開即可建立。入口、快取只有一個出口，伺服器每種目的地各一條，只有負載平衡器能一對多；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
+        {row('管線', '按住元件圖形拖到另一個元件放開即可建立。入口、快取只有一個出口，伺服器每種目的地各一條，只有負載平衡器能一對多；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。滑到管線上會出現標籤，決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
         {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
         {row('機器規格', '伺服器和資料庫各自選 S／M／L／XL，決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，那台機器要停機重啟。')}
         {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
