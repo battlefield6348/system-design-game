@@ -75,6 +75,8 @@ type Sim struct {
 	spent       float64
 	status      string
 	failReason  string
+	cp          int  // 下一個存檔點
+	saved       *Sim // 最近一次存檔
 }
 
 // New 建立一場關卡
@@ -211,6 +213,11 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		s.fired++
 		s.apply(ev)
 		res.Fired = append(res.Fired, ev)
+	}
+	for s.cp < len(s.level.Checkpoints) && s.level.Checkpoints[s.cp].AtSec <= s.t {
+		res.Checkpoint = s.level.Checkpoints[s.cp].Title
+		s.cp++
+		s.saved = s.snapshot()
 	}
 	for _, r := range s.ramps {
 		if step := math.Min(s.t, r.till) - math.Max(s.t-dt, r.from); step > 0 {

@@ -64,6 +64,7 @@ type Level struct {
 	Growth      *Growth          `json:"growth,omitempty"`
 	Components  []component.Type `json:"components"` // 可用組件
 	Events      []Event          `json:"events"`
+	Checkpoints []Checkpoint     `json:"checkpoints,omitempty"` // 連續章節的存檔點
 }
 
 // EdgeFlow 是一條線上某類請求的流量（前端依此生成圓點）
@@ -123,9 +124,10 @@ type TickResult struct {
 	Satisfaction float64      `json:"satisfaction"`
 	GrowthRPS    float64      `json:"growth_rps"`
 	Rules        []RuleStatus `json:"rules"`
-	Fired        []Event      `json:"fired"`    // 本 tick 觸發的事件
-	Upcoming     []Upcoming   `json:"upcoming"` // 進入預告時間的事件
-	Status       string       `json:"status"`   // running | failed | won
+	Fired        []Event      `json:"fired"`                // 本 tick 觸發的事件
+	Checkpoint   string       `json:"checkpoint,omitempty"` // 本 tick 存檔的情境名稱
+	Upcoming     []Upcoming   `json:"upcoming"`             // 進入預告時間的事件
+	Status       string       `json:"status"`               // running | failed | won
 	FailReason   string       `json:"fail_reason,omitempty"`
 	Stars        int          `json:"stars,omitempty"`
 	OverallSat   float64      `json:"overall_sat"` // 整場累計滿意度（0~1）

@@ -48,6 +48,12 @@ func main() {
 	js.Global().Set("goSimTick", js.FuncOf(simTick))
 	js.Global().Set("goSimBuyCode", js.FuncOf(simBuyCode))
 	js.Global().Set("goSimDeploy", js.FuncOf(simDeploy))
+	js.Global().Set("goSimRestore", js.FuncOf(func(js.Value, []js.Value) interface{} { // 回到存檔點 → 錯誤訊息或 null
+		if err := simUC.Restore(); err != nil {
+			return err.Error()
+		}
+		return nil
+	}))
 
 	fmt.Println("Wasm 模組已載入 (Clean Architecture 模式)")
 

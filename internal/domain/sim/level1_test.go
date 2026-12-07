@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"math"
 	"strings"
 	"system-design-game/internal/domain/component"
 	"system-design-game/internal/domain/design"
@@ -62,38 +63,63 @@ func TestResizeCausesDowntimeButNotBeforeStart(t *testing.T) {
 	}
 }
 
-// 第 1 章每關的代表玩法：星數門檻要讓「想清楚的玩法」三星、偷懶或太晚反應的少一顆
+// 第 1 章（連續）的代表玩法：提早跟著流量升降三星；反應太慢掉滿意度、升了不降或全程 XL 太貴各少一顆
+var ch1Follow = map[float64]string{165: "M/M", 300: "L/M", 415: "L/L", 665: "M/M", 705: "L/L", 825: "M/M", 940: "XL/L", 995: "L/M", 1045: "L/L", 1110: "XL/L", 1165: "L/L"}
+
 func TestChapter1Strategies(t *testing.T) {
 	cases := []struct {
-		level, name, start string
-		plan               map[float64]string
-		want               string
-		stars              int
+		name, start string
+		plan        map[float64]string
+		want        string
+		stars       int
 	}{
-		{"1-1", "最小規格", "S/S", nil, "won", 3},
-		{"1-1", "買太大", "M/M", nil, "won", 2},
-		{"1-2", "不升級", "S/S", nil, "failed", 0},
-		{"1-2", "每波都剛好升一級", "S/S", map[float64]string{35: "M/S", 95: "M/M", 155: "L/M"}, "won", 3},
-		{"1-2", "資料庫一開始就買 M（太貴）", "S/M", map[float64]string{35: "M/M", 95: "L/M"}, "won", 2},
-		{"1-2", "一次升到 L（太貴）", "S/M", map[float64]string{35: "L/M"}, "won", 2},
-		{"1-3", "只升伺服器（找錯瓶頸）", "M/S", map[float64]string{35: "L/S"}, "failed", 0},
-		{"1-3", "先升資料庫、再升伺服器", "M/S", map[float64]string{35: "M/M", 155: "L/M"}, "won", 3},
-		{"1-3", "兩邊都升（資料庫不必升）", "M/S", map[float64]string{35: "M/M", 155: "L/L"}, "won", 2},
-		{"1-4", "兩次都尖峰前升、過後降", "M/M", map[float64]string{35: "L/M", 135: "M/M", 165: "L/M", 265: "M/M"}, "won", 3},
-		{"1-4", "升了不降", "M/M", map[float64]string{35: "L/M"}, "won", 2},
-		{"1-5", "兩次都剛好夠用、過後降回", "M/M", map[float64]string{60: "L/L", 112: "M/M", 200: "L/L", 252: "M/M"}, "won", 3},
-		{"1-5", "升了不降", "M/M", map[float64]string{60: "L/L"}, "won", 2},
-		{"1-5", "買太大", "M/M", map[float64]string{60: "XL/L", 112: "M/M", 200: "XL/L", 252: "M/M"}, "won", 2},
-		{"1-6", "一路跟著流量升降", "S/S", map[float64]string{40: "M/M", 100: "L/M", 150: "XL/XL", 210: "L/L"}, "won", 3},
-		{"1-6", "資料庫沒跟上新聞", "S/S", map[float64]string{40: "M/M", 100: "L/M", 145: "XL/L", 210: "L/L"}, "failed", 0},
-		{"1-6", "全程 XL", "XL/XL", nil, "won", 2},
+		{"不升級", "S/S", nil, "failed", 0},
+		{"只升伺服器（找不到資料庫瓶頸）", "S/S", map[float64]string{165: "M/M", 300: "L/M", 415: "XL/M"}, "failed", 0},
+		{"提早跟著流量升降", "S/S", ch1Follow, "won", 3},
+		{"流量來了才升（停機掉滿意度）", "S/S", map[float64]string{185: "M/M", 320: "L/M", 440: "L/L", 665: "M/M", 725: "L/L", 825: "M/M", 960: "XL/L", 995: "L/M", 1065: "L/L", 1130: "XL/XL", 1165: "L/L"}, "won", 2},
+		{"升了不降（太貴）", "S/S", map[float64]string{165: "M/M", 300: "L/M", 415: "L/L", 945: "XL/L", 1115: "XL/XL"}, "won", 2},
+		{"全程 XL", "XL/XL", nil, "won", 2},
 	}
 	for _, c := range cases {
-		r := play(t, c.level, c.start, c.plan)
-		t.Logf("%s %s: %s t=%.0f sat=%.3f spent=$%.1f %d★ %s", c.level, c.name, r.Status, r.T, r.OverallSat, r.Spent, r.Stars, r.FailReason)
+		r := play(t, "1", c.start, c.plan)
+		t.Logf("%s: %s t=%.0f sat=%.3f spent=$%.1f %d★ %s", c.name, r.Status, r.T, r.OverallSat, r.Spent, r.Stars, r.FailReason)
 		if r.Status != c.want || r.Stars != c.stars {
-			t.Errorf("%s %s: want %s/%d★, got %s/%d★", c.level, c.name, c.want, c.stars, r.Status, r.Stars)
+			t.Errorf("%s: want %s/%d★, got %s/%d★", c.name, c.want, c.stars, r.Status, r.Stars)
 		}
+	}
+}
+
+func TestCheckpointRestore(t *testing.T) {
+	l, _ := LevelByID("1")
+	s, _ := New(l, sized("S/S"))
+	if err := s.Restore(); err == nil {
+		t.Fatal("restore before any checkpoint should fail")
+	}
+	r := step(s, 160) // 過了「讀者變多」存檔點（150s），架構還是 S/S
+	if r.Checkpoint != "" {
+		t.Fatalf("checkpoint should only be reported on the tick it happens")
+	}
+	spentAt150 := 0.0
+	{
+		probe, _ := New(l, sized("S/S"))
+		spentAt150 = step(probe, 150).Spent
+	}
+	s.SetDesign(sized("M/S")) // 資料庫太小，下一個存檔點（390s）前就會失敗
+	for r.Status == "running" {
+		r = s.Tick(0.1)
+	}
+	if err := s.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	r = s.Tick(0)
+	if r.Status != "running" || r.T < 150 || r.T > 150.2 || math.Abs(r.Spent-spentAt150) > 0.05 { // 存檔在跨過 150s 的那個 tick
+		t.Fatalf("want running at t=150 spent=%.2f, got %s t=%.1f spent=%.2f", spentAt150, r.Status, r.T, r.Spent)
+	}
+	if r.Nodes[1].Capacity != 10 { // 架構回到存檔時的 S
+		t.Fatalf("design should be restored to S, cap=%v", r.Nodes[1].Capacity)
+	}
+	if err := s.Restore(); err != nil { // 同一個存檔點可以一直重來
+		t.Fatal(err)
 	}
 }
 

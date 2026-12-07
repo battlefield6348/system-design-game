@@ -48,6 +48,14 @@ func (uc *SimulationUseCase) Tick(dt float64) (*sim.TickResult, error) {
 	return uc.current.Tick(dt), nil
 }
 
+// Restore 回到最近的存檔點
+func (uc *SimulationUseCase) Restore() error {
+	if uc.current == nil {
+		return errNotStarted
+	}
+	return uc.current.Restore()
+}
+
 // BuyCode 花錢升級某類請求的程式碼（請更高級的工程師）
 func (uc *SimulationUseCase) BuyCode(profile string, tier sim.Tier) error {
 	if uc.current == nil {

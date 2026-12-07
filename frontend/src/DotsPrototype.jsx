@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, ReactFlowProvider, Background, EdgeLabelRenderer, Handle, Position, useInternalNode, useNodesState, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? '1-1'; // 關卡規劃見 LEVELS.md
+const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? '1'; // 關卡規劃見 LEVELS.md
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
@@ -359,6 +359,7 @@ function Help({ components, onClose }) {
         {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
         {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
         {row('預告', '重大事件發生前，左下角會出現預告並倒數；事件帶來的流量會在幾十秒內慢慢爬升。遊戲不會自己暫停。')}
+        {row('存檔', '一章是一場連續的遊戲，架構會一路延續。每段情境開頭自動存檔；失敗時可以帶著當時的架構回到存檔點重來，或整章重來。')}
         {row('時間', '按「開始」後開始計時，可隨時暫停、切換倍速或重來。開始前調整都不用停機。')}
         <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
           <button onClick={onClose} style={{ padding: '6px 16px', background: HI, color: '#fff', border: `1px solid ${HI}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13, fontWeight: 600 }}>開始</button>
@@ -503,12 +504,20 @@ function Inner() {
   }, []);
 
   const designRef = useRef(design);
+  const live = useRef({}); // 給主迴圈讀最新的前端架構（迴圈閉包拿不到最新 state）
+  live.current = { parts, conns, nodes };
+  const saved = useRef(null); // 最近的存檔點 {title, parts, conns, nodes, seq}
+  const resume = useRef(false); // true = 重開迴圈時從存檔點繼續，而不是整章重來
+  const [toast, setToast] = useState('');
 
   // 主迴圈：引擎 tick + 圓點模擬 + 繪圖
   useEffect(() => {
     if (!ready) return;
-    const startErr = window.goSimStart(LEVEL_ID, JSON.stringify(designRef.current));
-    if (startErr) { setErr(startErr); return; }
+    if (resume.current) resume.current = false; // 引擎已經在 restoreCheckpoint 回到存檔點
+    else {
+      const startErr = window.goSimStart(LEVEL_ID, JSON.stringify(designRef.current));
+      if (startErr) { setErr(startErr); return; }
+    }
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     const ro = new ResizeObserver(() => {
@@ -677,6 +686,10 @@ function Inner() {
         for (const ev of res.fired ?? []) {
           setBanner({ message: ev.message, rules: (ev.add ?? []).map((r) => r.text), meteor: !!ev.meteor, at: performance.now() });
         }
+        if (res.checkpoint) {
+          saved.current = { title: res.checkpoint, ...live.current, seq: seq.current };
+          if (res.t > 0) setToast(`已存檔：${res.checkpoint}`);
+        }
         if (res.status !== 'running') { over = true; setUi(res); }
       }
 
@@ -769,7 +782,25 @@ function Inner() {
     const id = setTimeout(() => setBanner(null), 6000);
     return () => clearTimeout(id);
   }, [banner, paused]);
-  const restart = () => { setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1); };
+  useEffect(() => { // 存檔提示 2.5 秒後收起
+    if (!toast) return;
+    const id = setTimeout(() => setToast(''), 2500);
+    return () => clearTimeout(id);
+  }, [toast]);
+  const restart = () => { saved.current = null; setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1); };
+  // 回到存檔點：引擎與前端架構都回到那一刻，暫停讓玩家先想好怎麼改
+  const restoreCheckpoint = () => {
+    const sv = saved.current;
+    setErr(window.goSimRestore() ?? '');
+    seq.current = sv.seq;
+    setParts(sv.parts);
+    setConns(sv.conns);
+    setNodes(sv.nodes);
+    resume.current = true;
+    setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1);
+  };
+  const cps = levelInfo?.checkpoints ?? [];
+  const stageIdx = cps.reduce((i, c, k) => ((ui?.t ?? 0) >= c.at_sec ? k : i), 0);
   const btn = { padding: '6px 12px', background: CARD, color: INK, border: `1px solid ${LINE}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13 };
   const primary = { ...btn, background: HI, border: `1px solid ${HI}`, color: BG, fontWeight: 600 };
   const seg = (on) => ({ ...btn, borderRadius: 0, marginLeft: -1, boxShadow: 'none', background: on ? INK : CARD, color: on ? BG : INK, border: `1px solid ${on ? INK : LINE}` });
@@ -795,13 +826,21 @@ function Inner() {
     <div style={{ height: '100vh', width: '100vw', display: 'flex', flexDirection: 'column', background: BG, color: INK, fontFamily: FONT, fontSize: 14 }}>
       <div style={{ padding: '14px 20px 10px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
         <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5 }}>{levelInfo?.title ?? '載入中…'}</span>
-        <span style={{ fontFamily: MONO, fontSize: 13, color: MUTED }}>{(ui?.t ?? 0).toFixed(0)} / {levelInfo?.duration_sec ?? '-'} s</span>
+        {cps.length > 0 && <span style={{ fontSize: 14, color: INK }}>{cps[stageIdx].title}<span style={{ color: MUTED }}> · {stageIdx + 1}/{cps.length}</span></span>}
+        {levelInfo && (
+          <span title={cps.map((c) => `${Math.floor(c.at_sec / 60)}:${String(c.at_sec % 60).padStart(2, '0')} ${c.title}`).join('\n')}
+            style={{ position: 'relative', width: 180, height: 6, borderRadius: 3, background: LINE }}>
+            <span style={{ position: 'absolute', inset: 0, width: `${Math.min(1, (ui?.t ?? 0) / levelInfo.duration_sec) * 100}%`, borderRadius: 3, background: HI }} />
+            {cps.slice(1).map((c) => <span key={c.title} style={{ position: 'absolute', left: `${(c.at_sec / levelInfo.duration_sec) * 100}%`, top: -3, width: 2, height: 12, background: INK }} />)}
+          </span>
+        )}
+        <span style={{ fontFamily: MONO, fontSize: 13, color: MUTED }}>{Math.floor((ui?.t ?? 0) / 60)}:{String(Math.floor((ui?.t ?? 0) % 60)).padStart(2, '0')} / {Math.floor((levelInfo?.duration_sec ?? 0) / 60)}:{String((levelInfo?.duration_sec ?? 0) % 60).padStart(2, '0')}</span>
         <span style={{ flex: 1 }} />
         <button style={paused ? primary : btn} disabled={over} onClick={() => { setPaused((p) => !p); setBanner(null); }}>{paused ? ((ui?.t ?? 0) > 0 ? '▶ 繼續' : '▶ 開始') : '❚❚ 暫停'}</button>
         <span style={{ display: 'inline-flex', marginLeft: 1 }}>
           {[1, 2, 4].map((v) => <button key={v} style={{ ...seg(speed === v), fontFamily: MONO }} onClick={() => setSpeed(v)}>{v}×</button>)}
         </span>
-        <button style={btn} onClick={restart}>↺ 重來</button>
+        <button style={btn} onClick={restart} title="整章從頭開始">↺ 重來</button>
         <button style={btn} onClick={() => setHelp(true)}>說明</button>
       </div>
       <div style={{ padding: '10px 20px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
@@ -867,6 +906,7 @@ function Inner() {
               ))}
             </div>
           )}
+          {toast && <div style={{ position: 'absolute', top: 16, right: 16, padding: '6px 12px', borderRadius: 16, background: INK, color: BG, fontSize: 12, fontWeight: 600 }}>✓ {toast}</div>}
           {help && <Help components={levelInfo?.components ?? []} onClose={closeHelp} />}
           {over && (
             <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(246,246,244,0.85)' }}>
@@ -876,7 +916,8 @@ function Inner() {
                 {ui.status === 'won' && <div style={{ fontSize: 26, letterSpacing: 4, color: HI }}>{'★'.repeat(ui.stars)}<span style={{ color: LINE }}>{'★'.repeat(3 - ui.stars)}</span></div>}
                 <div style={{ margin: '10px 0 16px', color: MUTED, fontSize: 13 }}>{ui.status === 'won' ? `總花費 $${ui.spent.toFixed(1)}（≤ $${levelInfo.star_cost}）· 整場滿意度 ${(ui.overall_sat * 100).toFixed(1)}%（≥ ${Math.round(levelInfo.star_sat * 100)}%）` : ui.fail_reason}</div>
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
-                  <button style={ui.status === 'won' && next ? btn : primary} onClick={restart}>↺ 再玩一次</button>
+                  {ui.status === 'failed' && saved.current && <button style={primary} onClick={restoreCheckpoint}>↩ 回到存檔點：{saved.current.title}</button>}
+                  <button style={(ui.status === 'won' && next) || (ui.status === 'failed' && saved.current) ? btn : primary} onClick={restart}>↺ {cps.length ? '整章重來' : '再玩一次'}</button>
                   {ui.status === 'won' && next && <a href={`?level=${next.id}`} style={{ ...primary, textDecoration: 'none' }}>下一關：{next.title} →</a>}
                 </div>
               </div>

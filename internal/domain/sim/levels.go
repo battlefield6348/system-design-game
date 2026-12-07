@@ -58,7 +58,7 @@ var (
 
 // Levels 是所有關卡；每次呼叫回傳新副本（Rule 內含閉包，不可共用狀態）
 func Levels() []*Level {
-	return append(chapter1(), levelComments())
+	return []*Level{chapter1(), levelComments()}
 }
 
 // LevelByID 依 ID 取得關卡
