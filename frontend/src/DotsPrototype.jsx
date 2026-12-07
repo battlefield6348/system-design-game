@@ -939,7 +939,7 @@ function Inner() {
         <div ref={wrapRef} onPointerDownCapture={pickDot} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/sdg-part')) e.preventDefault(); }} onDrop={dropPart}
           style={{ flex: 1, position: 'relative', margin: 14, border: `1px solid ${LINE}`, borderRadius: 10, background: BG, overflow: 'hidden' }}>
           <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={handleNodesChange}
-            onConnect={onConnect} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
+            onConnect={onConnect} connectOnClick={false} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
             <Background color="#e2e2dd" gap={24} size={1.2} />
           </ReactFlow>
           {levelInfo && <Tray parts={PARTS.filter((pt) => has(pt.type))} placed={parts} onAdd={(pt) => addPart(pt)} />}
