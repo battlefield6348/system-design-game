@@ -144,6 +144,27 @@ function QueueMeter({ g, jam }) {
 }
 
 // 元件托盤：卡片拖進畫布放在想要的位置，或點一下放到預設位置；同一種可以放很多台
+// 暫停時點選請求球顯示的小卡：這顆請求是什麼、現在在哪、走過哪些地方
+function DotInfo({ d, t, profile, name, onClose }) {
+  const where = {
+    fall: '正掉進入口',
+    queue: `在 ${name(d.at)} 門口排隊${d.wait > d.t ? `，還要等 ${(d.wait - d.t).toFixed(1)}s` : ''}`,
+    inside: `在 ${name(d.at)} 裡處理中`,
+    hop: d.returning ? `帶著回應從 ${name(d.from)} 回到 ${name(d.to)}` : `從 ${name(d.from)} 送往 ${name(d.to)}`,
+    dead: `在 ${name(d.at)} 被丟掉了（塞滿）`,
+  }[d.state];
+  return (
+    <div style={{ position: 'absolute', left: Math.max(8, (d.sx ?? 0) + 14), top: Math.max(8, (d.sy ?? 0) - 10), width: 230, padding: '10px 12px', borderRadius: 8, background: CARD, border: `1px solid ${LINE}`, borderLeft: `3px solid ${d.color}`, boxShadow: '0 4px 16px rgba(0,0,0,0.08)', fontSize: 13, lineHeight: 1.7 }}>
+      <button aria-label="關閉" onClick={onClose} style={{ position: 'absolute', top: 4, right: 6, border: 'none', background: 'none', color: MUTED, cursor: 'pointer', fontSize: 15 }}>×</button>
+      <div style={{ fontWeight: 600 }}>{profile?.name ?? d.profile}</div>
+      {profile && <div style={{ color: MUTED, fontFamily: 'monospace' }}>{profile.method} {profile.path}</div>}
+      <div>{where}</div>
+      <div style={{ color: MUTED }}>路線：{['使用者', ...d.path.map(name)].join(' → ')}</div>
+      <div style={{ color: MUTED }}>已經過 {Math.max(0, t - d.born).toFixed(1)}s</div>
+    </div>
+  );
+}
+
 const PARTS = [
   { type: 'WEB_SERVER', prefix: 's', name: '伺服器', price: 0.02 },
   { type: 'LOAD_BALANCER', prefix: 'lb', name: '負載平衡器', price: 0.02 },
@@ -454,6 +475,24 @@ function Inner() {
 
   const ctl = useRef({ paused: true, speed: 1 });
   useEffect(() => { ctl.current = { paused, speed }; }, [paused, speed]);
+  // 暫停時點請求球看詳細資訊；dotsRef 是主迴圈裡的球（含上一幀畫面座標 sx/sy）
+  const dotsRef = useRef([]);
+  const pickedRef = useRef(null);
+  const [picked, setPicked] = useState(null);
+  const pick = (d) => { pickedRef.current = d; setPicked(d); };
+  useEffect(() => { if (!paused) pick(null); }, [paused]);
+  const pickDot = (e) => {
+    if (!paused) return;
+    const r = wrapRef.current.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    let best = null, bd = 10 * 10;
+    for (const d of dotsRef.current) {
+      if (d.sx === undefined) continue;
+      const d2 = (d.sx - x) ** 2 + (d.sy - y) ** 2;
+      if (d2 < bd) { bd = d2; best = d; }
+    }
+    if (best) e.stopPropagation(); // 點到球就不要選到底下的元件
+    pick(best);
+  };
 
   // 節點跟著架構增減，保留玩家拖過的位置
   useEffect(() => {
@@ -703,7 +742,7 @@ function Inner() {
             spawnAcc[p.id] -= 1;
             const vp = getViewport(); // 從畫面上方隨機位置落下，目標是入口漏斗
             dots.push({
-              profile: p.id, color: colorOf(p), dimColor: dim(colorOf(p)), path: ['u'], returning: false, jitter: Math.random(), at: 'u', to: 'u', t: 0,
+              profile: p.id, born: res.t, color: colorOf(p), dimColor: dim(colorOf(p)), path: ['u'], returning: false, jitter: Math.random(), at: 'u', to: 'u', t: 0,
               state: 'fall', x: (Math.random() * canvas.clientWidth - vp.x) / vp.zoom, y: (-10 - vp.y) / vp.zoom, vx: 0, vy: 0,
             });
           }
@@ -720,6 +759,7 @@ function Inner() {
           }
         }
         dots = dots.filter((d) => d.state !== 'done' && !(d.state === 'dead' && d.t > 0.9));
+        dotsRef.current = dots;
         physics(dt);
       }
 
@@ -730,6 +770,7 @@ function Inner() {
       const pipes = {}; // 本幀每條管線的曲線（流程圖座標），同一條只算一次
       const batches = {};
       for (const d of dots) {
+        d.sx = undefined;
         let x, y, alpha = d.returning ? 0.4 : 0.95, color = d.color;
         if (d.state === 'fall' || d.state === 'queue' || d.state === 'dead') { // 物理球：流程圖座標轉畫面座標
           if (d.x === undefined) continue;
@@ -747,6 +788,7 @@ function Inner() {
         } else if (d.state === 'inside') {
           continue; // 在機器裡處理中：看不到，負載由狀態燈與負載條表示
         } else continue;
+        d.sx = x; d.sy = y;
         const key = `${color}|${alpha.toFixed(1)}`;
         (batches[key] ??= []).push(x, y);
       }
@@ -760,6 +802,11 @@ function Inner() {
         ctx.fill();
       }
       ctx.globalAlpha = 1;
+      const pk = pickedRef.current; // 被點選的球加一圈外框
+      if (pk?.sx !== undefined) {
+        ctx.strokeStyle = INK; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(pk.sx, pk.sy, rad + 4, 0, Math.PI * 2); ctx.stroke();
+      }
 
       if (now - lastUi > 250) { lastUi = now; setUi({ ...res, dots: dots.length }); }
       raf = requestAnimationFrame(tick);
@@ -880,7 +927,7 @@ function Inner() {
       </div>
       {err && <div style={{ padding: '8px 20px', color: ACCENT, borderBottom: `1px solid ${LINE}` }}>⚠ {err}</div>}
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        <div ref={wrapRef} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/sdg-part')) e.preventDefault(); }} onDrop={dropPart}
+        <div ref={wrapRef} onPointerDownCapture={pickDot} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/sdg-part')) e.preventDefault(); }} onDrop={dropPart}
           style={{ flex: 1, position: 'relative', margin: 14, border: `1px solid ${LINE}`, borderRadius: 10, background: BG, overflow: 'hidden' }}>
           <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={handleNodesChange}
             onConnect={onConnect} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
@@ -888,6 +935,8 @@ function Inner() {
           </ReactFlow>
           {levelInfo && <Tray parts={PARTS.filter((pt) => has(pt.type))} placed={parts} onAdd={(pt) => addPart(pt)} />}
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
+          {picked && paused && <DotInfo d={picked} t={ui?.t ?? 0} profile={ui?.profile_def?.find((p) => p.id === picked.profile)}
+            name={(id) => liveNodes.find((n) => n.id === id)?.data.label ?? id} onClose={() => pick(null)} />}
           {banner && !over && (
             <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', width: 'min(520px, 90%)', padding: '14px 18px', borderRadius: 8, background: CARD, border: `1px solid ${LINE}`, borderLeft: `3px solid ${HI}`, boxShadow: '0 4px 16px rgba(0,0,0,0.06)', pointerEvents: 'none' }}> {/* 不擋住底下的元件，只有 × 可點 */}
               <div style={{ ...caption, marginBottom: 6 }}>{banner.meteor ? '突發事件' : '事件'} · {(ui?.t ?? 0).toFixed(0)}s</div>
