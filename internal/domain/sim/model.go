@@ -48,7 +48,9 @@ type Event struct {
 	Remove  []string  `json:"remove,omitempty"`
 	Traffic []Traffic `json:"traffic,omitempty"`
 	Meteor  *Meteor   `json:"meteor,omitempty"`
-	Pause   bool      `json:"pause"` // 一般新需求：暫停讓玩家改架構；隕石不暫停
+	// Forecast 在事件前 LeadSec 秒（預設 ForecastSec）出現在預告欄並倒數，讓玩家有時間反應；遊戲不會自動暫停
+	Forecast string  `json:"forecast,omitempty"`
+	LeadSec  float64 `json:"lead_sec,omitempty"`
 }
 
 // Level 是一個關卡
@@ -83,6 +85,7 @@ type NodeStat struct {
 	DropRPS   float64        `json:"drop_rps"`
 	LatencyMS float64        `json:"latency_ms"`
 	Instances []InstanceStat `json:"instances,omitempty"` // 僅伺服器：每台跑的版本與部署狀態
+	DownLeft  float64        `json:"down_left,omitempty"` // 非伺服器組件換規格的剩餘停機秒數
 }
 
 // ProfileStat 是某類請求本 tick 的端到端統計
@@ -120,9 +123,16 @@ type TickResult struct {
 	Satisfaction float64      `json:"satisfaction"`
 	GrowthRPS    float64      `json:"growth_rps"`
 	Rules        []RuleStatus `json:"rules"`
-	Fired        []Event      `json:"fired"`  // 本 tick 觸發的事件
-	Status       string       `json:"status"` // running | failed | won
+	Fired        []Event      `json:"fired"`    // 本 tick 觸發的事件
+	Upcoming     []Upcoming   `json:"upcoming"` // 進入預告時間的事件
+	Status       string       `json:"status"`   // running | failed | won
 	FailReason   string       `json:"fail_reason,omitempty"`
 	Stars        int          `json:"stars,omitempty"`
 	OverallSat   float64      `json:"overall_sat"` // 整場累計滿意度（0~1）
+}
+
+// Upcoming 是預告欄的一筆：再過 InSec 秒會發生 Forecast 描述的事
+type Upcoming struct {
+	Forecast string  `json:"forecast"`
+	InSec    float64 `json:"in_sec"`
 }

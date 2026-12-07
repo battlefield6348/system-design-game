@@ -1,22 +1,35 @@
 package sim
 
 import (
+	"strings"
 	"system-design-game/internal/domain/component"
 	"system-design-game/internal/domain/design"
 	"testing"
 )
 
+// sized 建出 入口 → 伺服器 → 資料庫；"L" = 兩台都 L，"L/M" = 伺服器 L、資料庫 M
 func sized(size string) *design.Design {
+	srv, db, ok := strings.Cut(size, "/")
+	if !ok {
+		db = srv
+	}
 	return &design.Design{
-		Components:  []component.Component{comp("u", component.TrafficSource, nil), comp("s", component.WebServer, component.Metadata{"size": size})},
-		Connections: []design.Connection{conn("u", "s", "")},
+		Components: []component.Component{
+			comp("u", component.TrafficSource, nil),
+			comp("s", component.WebServer, component.Metadata{"size": srv}),
+			comp("db", component.Database, component.Metadata{"size": db}),
+		},
+		Connections: []design.Connection{conn("u", "s", ""), conn("s", "db", "")},
 	}
 }
 
-// playBlog 依時間表換機器大小（秒 → 規格），玩完第 1 關
-func playBlog(t *testing.T, start string, plan map[float64]string) *TickResult {
+// play 依時間表換機器大小（秒 → 規格），玩完一關
+func play(t *testing.T, level, start string, plan map[float64]string) *TickResult {
 	t.Helper()
-	l, _ := LevelByID("blog")
+	l, err := LevelByID(level)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := New(l, sized(start))
 	if err != nil {
 		t.Fatal(err)
@@ -44,31 +57,72 @@ func TestResizeCausesDowntimeButNotBeforeStart(t *testing.T) {
 	if r = step(s, 1); r.Nodes[1].Capacity != 0 {
 		t.Fatalf("resizing server should be down, cap=%v", r.Nodes[1].Capacity)
 	}
-	if r = step(s, ResizeSec); r.Nodes[1].Capacity != 100 || !near(r.CostPerSec, 0.15) {
+	if r = step(s, ResizeSec); r.Nodes[1].Capacity != 100 || !near(r.CostPerSec, 0.15+0.24) { // 伺服器 L + 資料庫 L
 		t.Fatalf("after resize want L (100 qps, $0.15), got cap=%v cost=%v", r.Nodes[1].Capacity, r.CostPerSec)
 	}
 }
 
-func TestBlogStrategies(t *testing.T) {
+// 第 1 章每關的代表玩法：星數門檻要讓「想清楚的玩法」三星、偷懶或太晚反應的少一顆
+func TestChapter1Strategies(t *testing.T) {
 	cases := []struct {
-		name  string
-		start string
-		plan  map[float64]string
-		want  string
-		stars int
+		level, name, start string
+		plan               map[float64]string
+		want               string
+		stars              int
 	}{
-		{"一直用 S", "S", nil, "failed", 0},
-		{"一直用 L（撐不住新聞）", "L", nil, "failed", 0},
-		{"一直用 XL（滿意但太貴）", "XL", nil, "won", 2},
-		{"提早升級，新聞後降回", "S", map[float64]string{55: "M", 115: "L", 171: "XL", 241: "L"}, "won", 3},
-		{"流量來了才升級（停機掉滿意度）", "S", map[float64]string{60: "M", 120: "L", 170: "XL", 215: "L"}, "won", 2},
-		{"提早升級但不降回（太貴）", "S", map[float64]string{55: "M", 115: "L", 171: "XL"}, "won", 2},
+		{"1-1", "最小規格", "S/S", nil, "won", 3},
+		{"1-1", "買太大", "M/M", nil, "won", 2},
+		{"1-2", "不升級", "S/M", nil, "failed", 0},
+		{"1-2", "預告時升 M、再升 L", "S/M", map[float64]string{35: "M/M", 85: "L/M"}, "won", 3},
+		{"1-2", "一次升到 L（太貴）", "S/M", map[float64]string{35: "L/M"}, "won", 2},
+		{"1-2", "流量來了才升（停機掉滿意度）", "S/M", map[float64]string{50: "M/M", 100: "L/M"}, "won", 2},
+		{"1-3", "只升伺服器（找錯瓶頸）", "M/S", map[float64]string{35: "L/S"}, "failed", 0},
+		{"1-3", "升資料庫", "M/S", map[float64]string{35: "M/M"}, "won", 3},
+		{"1-3", "伺服器買太大", "L/S", map[float64]string{35: "L/M"}, "won", 2},
+		{"1-4", "尖峰前升、過後降", "M/M", map[float64]string{35: "L/M", 135: "M/M"}, "won", 3},
+		{"1-4", "升了不降", "M/M", map[float64]string{35: "L/M"}, "won", 2},
+		{"1-5", "剛好夠用、過後降回", "M/M", map[float64]string{60: "L/L", 112: "M/M"}, "won", 3},
+		{"1-5", "買太大", "M/M", map[float64]string{60: "XL/L", 112: "M/M"}, "won", 2},
+		{"1-6", "一路跟著流量升降", "S/S", map[float64]string{40: "M/M", 100: "L/M", 150: "XL/XL", 210: "L/L"}, "won", 3},
+		{"1-6", "資料庫沒跟上新聞", "S/S", map[float64]string{40: "M/M", 100: "L/M", 145: "XL/L", 210: "L/L"}, "failed", 0},
+		{"1-6", "全程 XL", "XL/XL", nil, "won", 2},
 	}
 	for _, c := range cases {
-		r := playBlog(t, c.start, c.plan)
-		t.Logf("%s: %s t=%.0f sat=%.3f spent=$%.1f stars=%d rps=%.1f %s", c.name, r.Status, r.T, r.OverallSat, r.Spent, r.Stars, r.Profiles[readPost.ID].OfferedRPS, r.FailReason)
+		r := play(t, c.level, c.start, c.plan)
+		t.Logf("%s %s: %s t=%.0f sat=%.3f spent=$%.1f %d★ %s", c.level, c.name, r.Status, r.T, r.OverallSat, r.Spent, r.Stars, r.FailReason)
 		if r.Status != c.want || r.Stars != c.stars {
-			t.Errorf("%s: want %s/%d★, got %s/%d★", c.name, c.want, c.stars, r.Status, r.Stars)
+			t.Errorf("%s %s: want %s/%d★, got %s/%d★", c.level, c.name, c.want, c.stars, r.Status, r.Stars)
 		}
+	}
+}
+
+func TestForecastAndRamp(t *testing.T) {
+	l := trafficLevel(Traffic{readPost, 2})
+	l.Events = append(l.Events, Event{AtSec: 30, Forecast: "要變多了", Traffic: []Traffic{{readPost, 20}}})
+	s, _ := New(l, sized("XL"))
+	if r := step(s, 5); len(r.Upcoming) != 0 {
+		t.Fatalf("forecast too early: %+v", r.Upcoming)
+	}
+	if r := step(s, 10); len(r.Upcoming) != 1 || !near(r.Upcoming[0].InSec, 15) {
+		t.Fatalf("want forecast 15s ahead at t=15, got %+v", r.Upcoming)
+	}
+	step(s, 15) // t=30：事件觸發
+	if r := step(s, RampSec/2); !near(r.Profiles[readPost.ID].OfferedRPS, 12) {
+		t.Fatalf("halfway through ramp want 12 rps, got %v", r.Profiles[readPost.ID].OfferedRPS)
+	}
+	if r := step(s, RampSec); !near(r.Profiles[readPost.ID].OfferedRPS, 22) || len(r.Upcoming) != 0 {
+		t.Fatalf("after ramp want 22 rps and no forecast, got %v %+v", r.Profiles[readPost.ID].OfferedRPS, r.Upcoming)
+	}
+}
+
+func TestDatabaseResizeCausesDowntime(t *testing.T) {
+	s, _ := New(trafficLevel(Traffic{readPost, 5}), sized("M"))
+	step(s, 1)
+	s.SetDesign(sized("M/L"))
+	if r := step(s, 1); r.Nodes[2].Capacity != 0 || r.Nodes[2].DownLeft <= 0 {
+		t.Fatalf("resizing database should be down, got %+v", r.Nodes[2])
+	}
+	if r := step(s, ResizeSec); r.Nodes[2].Capacity != 150 {
+		t.Fatalf("after resize want DB L = 150 qps, got %v", r.Nodes[2].Capacity)
 	}
 }

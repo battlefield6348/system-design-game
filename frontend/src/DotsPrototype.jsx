@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, ReactFlowProvider, Background, EdgeLabelRenderer, Handle, Position, useInternalNode, useNodesState, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? 'blog'; // 關卡規劃見 LEVELS.md
+const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? '1-1'; // 關卡規劃見 LEVELS.md
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
@@ -24,13 +24,9 @@ const WARN = '#e0a63a';
 const FONT = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif';
 const MONO = 'ui-monospace, "JetBrains Mono", "SFMono-Regular", Consolas, monospace';
 // 請求球從畫面上方隨機落下，掉進「入口」的漏斗，再從漏斗出口沿管線送到 LB 或伺服器
-const NODE_POS = {
-  u: { x: 0, y: 0, label: '入口' },
-  lb: { x: 0, y: 200, label: '負載平衡器' },
-  s: { x: 0, y: 400, label: '網頁伺服器' },
-  c: { x: -200, y: 600, label: '快取' },
-  db: { x: 200, y: 600, label: '資料庫' },
-};
+const TYPE_LABEL = { TRAFFIC_SOURCE: '入口', LOAD_BALANCER: '負載平衡器', WEB_SERVER: '網頁伺服器', CACHE: '快取', DATABASE: '資料庫' };
+// 預設擺位：每種元件一排，同類第 n 台往右排開
+const TYPE_POS = { TRAFFIC_SOURCE: [0, 0], LOAD_BALANCER: [0, 200], WEB_SERVER: [0, 400], CACHE: [-200, 600], DATABASE: [200, 600] };
 // 請求球顏色依 HTTP 方法（色相沿用業界慣例：GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅），略降飽和度
 const METHOD_COLOR = { GET: '#4a7fe0', POST: '#3aa676', PUT: '#e8913a', PATCH: '#2fa7b0', DELETE: '#e05252' };
 // 黯淡色 = 原色混背景色，保留色相看得出是哪種請求被丟
@@ -60,7 +56,7 @@ const FUNNEL = { h: 64, rimHalf: 36, neck: 22, neckHalf: 9 };
 function geo(type, size) {
   const t = {
     WEB_SERVER: { w: 58, h: 22 * (UNITS[size] ?? 2) + 14 },
-    DATABASE: { w: 66, h: 60 },
+    DATABASE: { w: 66, h: size ? 14 * (UNITS[size] ?? 2) + 32 : 60 }, // 有選規格時越大越高
     CACHE: { w: 68, h: 60 },
     LOAD_BALANCER: { w: 78, h: 60 },
   }[type];
@@ -114,45 +110,109 @@ function Details({ type, g, led }) {
   );
 }
 
-function Glyph({ type, g, led }) {
+function Glyph({ type, g, led, jam }) {
   const d = outline(type, g), c = TYPE_COLOR[type] ?? TYPE_COLOR.TRAFFIC_SOURCE;
   return (
     <g>
-      <path d={d} fill={c.fill} stroke={INK} strokeWidth="1.75" strokeLinejoin="round" />
+      {jam?.color === ACCENT && <path className="jam" d={d} fill="none" stroke={ACCENT} strokeWidth="8" strokeLinejoin="round" />}
+      <path d={d} fill={jam?.fill ?? c.fill} stroke={jam?.color === ACCENT ? ACCENT : INK} strokeWidth="1.75" strokeLinejoin="round" />
       <Details type={type} g={g} led={led} />
     </g>
   );
 }
 
-function GlyphNode({ id, data }) {
-  const p = NODE_POS[id];
+// 塞車狀態：滿載（處理不完）→ 排隊（積壓中）→ 塞滿（開始丟棄）。節點本身變色＋閃框，排隊的球蓋住也看得出塞在哪
+function jamOf(type, s) {
+  if (!s || type === 'TRAFFIC_SOURCE') return null;
+  const q = s.max_queue ? Math.min(1, s.backlog / s.max_queue) : 0;
+  if (s.drop_rps > 0.01) return { level: 'drop', q: 1, color: ACCENT, fill: '#f6d3d1', label: `塞滿 · 丟 ${s.drop_rps.toFixed(1)}/s` };
+  if (s.backlog >= 1) return { level: 'queue', q, color: q > 0.6 ? ACCENT : WARN, fill: q > 0.6 ? '#f6d3d1' : '#f9e6c4', label: `排隊 ${Math.round(s.backlog)}` };
+  if (s.capacity && s.in_rps / s.capacity > 0.95) return { level: 'full', q: 0, color: WARN, fill: '#f9e6c4', label: '滿載' };
+  return null;
+}
+
+// 左側量表：積壓／佇列上限
+function QueueMeter({ g, jam }) {
+  const x = NODE_W / 2 - g.w / 2 - 20;
+  return (
+    <g>
+      {jam.color === ACCENT && <rect className="jam" x={x - 3} y={g.seat - 3} width="16" height={g.h + 6} rx="8" fill={ACCENT} />}
+      <rect x={x} y={g.seat} width="10" height={g.h} rx="5" fill={CARD} stroke={jam.color} strokeWidth="1.5" />
+      <rect x={x + 2} y={g.bottom - 2 - (g.h - 4) * jam.q} width="6" height={(g.h - 4) * jam.q} rx="3" fill={jam.color} />
+    </g>
+  );
+}
+
+// 元件托盤：卡片拖進畫布放在想要的位置，或點一下放到預設位置；同一種可以放很多台
+const PARTS = [
+  { type: 'WEB_SERVER', prefix: 's', name: '伺服器', price: 0.02 },
+  { type: 'LOAD_BALANCER', prefix: 'lb', name: '負載平衡器', price: 0.02 },
+  { type: 'CACHE', prefix: 'c', name: '快取', price: 0.03 },
+  { type: 'DATABASE', prefix: 'db', name: '資料庫', price: 0.032 },
+];
+function Tray({ parts, placed, onAdd }) {
+  return (
+    <div style={{ position: 'absolute', left: 16, top: 16, display: 'flex', flexDirection: 'column', gap: 10, zIndex: 5 }}>
+      <span style={{ fontSize: 11, color: MUTED, letterSpacing: 1 }}>元件</span>
+      {parts.map((pt) => {
+        const g = geo(pt.type, 'M'), n = placed.filter((x) => x.type === pt.type).length;
+        return (
+          <button key={pt.type} className="part-card" draggable onClick={() => onAdd(pt)}
+            onDragStart={(e) => { e.dataTransfer.setData('application/sdg-part', pt.type); e.dataTransfer.effectAllowed = 'copy'; }}
+            title="拖進畫布放置，或點一下放到預設位置；可以放很多台"
+            style={{ position: 'relative', width: 96, padding: '10px 6px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, background: CARD, border: `1px solid ${INK}`, borderRadius: 10, boxShadow: '0 3px 0 rgba(0,0,0,0.12)', cursor: 'grab', fontFamily: FONT, color: INK }}>
+            {n > 0 && <span style={{ position: 'absolute', top: -7, right: -7, minWidth: 20, height: 20, borderRadius: 10, background: INK, color: BG, fontFamily: MONO, fontSize: 11, fontWeight: 700, display: 'grid', placeItems: 'center' }}>{n}</span>}
+            <svg width="56" height="44" viewBox={`${NODE_W / 2 - g.w / 2 - 3} ${g.seat - 3} ${g.w + 6} ${g.h + 6}`}>
+              <Glyph type={pt.type} g={g} led={CARD} />
+            </svg>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{pt.name}</span>
+            <span style={{ fontFamily: MONO, fontSize: 10, color: MUTED }}>${pt.price}/s 起</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function GlyphNode({ id, data, selected }) {
   const s = data.stat;
   const load = loadOf(s);
   const g = geo(data.type, data.size);
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => updateNodeInternals(id), [id, g.cy, g.hw, updateNodeInternals]); // 換規格後接點位置變了，要請 React Flow 重新量測
-  const down = data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0);
+  const down = (data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0)) || data.stat?.down_left > 0;
   // 拉管線：直接從機器圖形拖到別的元件身上放開（整個圖形就是出口）；移動元件改拖下方標籤
   const out = { left: NODE_W / 2, top: (g.seat + g.bottom) / 2, right: 'auto', transform: 'translate(-50%, -50%)', width: g.w + 12, height: g.h + 12, minWidth: 0, minHeight: 0, borderRadius: 8, background: 'transparent', border: 'none' };
   const into = { left: NODE_W / 2, top: g.cy, right: 'auto', transform: 'translate(-50%, -50%)', width: 1, height: 1, minWidth: 0, minHeight: 0, opacity: 0 };
   const led = down ? CARD : s?.in_rps ? loadColor(load) : CARD;
+  const jam = down ? null : jamOf(data.type, s);
   return (
     <div style={{ width: NODE_W, display: 'flex', flexDirection: 'column', alignItems: 'center', fontFamily: FONT, color: INK }}>
       <svg width={NODE_W} height={BASE_Y + 4} style={{ overflow: 'visible', opacity: down ? 0.4 : 1 }}>
-        <Glyph type={data.type} g={g} led={led} />
-        {data.count > 1 && <text x={NODE_W / 2 + g.hw + 8} y={g.seat + 10} fontFamily={MONO} fontSize="14" fontWeight="700" fill={INK}>×{data.count}</text>}
+        <Glyph type={data.type} g={g} led={led} jam={jam} />
+        {jam && jam.level !== 'full' && <QueueMeter g={g} jam={jam} />}
       </svg>
       <div className="node-drag" title="拖曳移動" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'grab' }}>
       <span style={{ fontFamily: MONO, fontSize: 9, fontWeight: 700, letterSpacing: 1.5, color: '#fff', background: (TYPE_COLOR[data.type] ?? TYPE_COLOR.TRAFFIC_SOURCE).tag, padding: '1px 7px', borderRadius: 3, marginTop: 6 }}>{TYPE_TAG[data.type] ?? data.type}</span>
-      <span style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>{p.label}{data.size && <span style={{ color: MUTED, fontWeight: 400 }}> · {data.size}</span>}</span>
+      <span style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>{data.label}{data.size && <span style={{ color: MUTED, fontWeight: 400 }}> · {data.size}</span>}</span>
       <span style={{ fontFamily: MONO, fontSize: 11, marginTop: 2, color: down ? MUTED : s?.drop_rps > 0.01 ? ACCENT : MUTED }}>
-        {down ? '重啟中…' : id === 'u' ? `${(s?.in_rps ?? 0).toFixed(1)} req/s` : s ? (s.drop_rps > 0.01 ? `丟 ${s.drop_rps.toFixed(1)}/s` : `${Math.round(load * 100)}% · ${s.latency_ms.toFixed(0)}ms`) : '—'}
+        {down ? '重啟中…' : id === 'u' ? `${(s?.in_rps ?? 0).toFixed(1)} req/s` : s ? `${Math.round(load * 100)}% · ${s.latency_ms.toFixed(0)}ms` : '—'}
       </span>
+      {jam && <span style={{ marginTop: 3, padding: '1px 8px', borderRadius: 9, background: jam.color, color: '#fff', fontSize: 11, fontWeight: 700 }}>{jam.label}</span>}
       </div>
       {id !== 'u' && <span style={{ width: 64, height: 6, marginTop: 4, border: `1px solid ${LINE}`, borderRadius: 3, overflow: 'hidden', background: CARD }}>
         <span style={{ display: 'block', width: `${load * 100}%`, height: '100%', background: loadColor(load), transition: 'width 0.25s' }} />
       </span>}
       {data.instances?.length > 0 && <Machines data={data} />}
+      {selected && id !== 'u' && ( // 點一下元件：換規格（上線前免費，之後要停機）或移除
+        <div className="nodrag" style={{ marginTop: 6, display: 'flex', gap: 4, alignItems: 'center', padding: 4, background: CARD, border: `1px solid ${INK}`, borderRadius: 8, boxShadow: '0 3px 0 rgba(0,0,0,0.12)' }}>
+          {data.sizes && Object.entries(data.sizes).map(([k, v]) => (
+            <button key={k} onClick={() => data.onSize(k)} title={`每秒 ${v.qps} 個請求，$${v.cost.toFixed(2)}/秒；遊戲開始後換規格要停機`}
+              style={{ padding: '3px 7px', borderRadius: 5, border: 'none', cursor: 'pointer', fontFamily: MONO, fontSize: 11, fontWeight: 700, background: data.size === k ? INK : PANEL, color: data.size === k ? BG : INK }}>{k}</button>
+          ))}
+          <button onClick={data.onRemove} title="移除（連到它的管線會一起刪掉）" style={{ padding: '3px 7px', borderRadius: 5, border: 'none', cursor: 'pointer', fontSize: 12, background: PANEL, color: ACCENT }}>✕</button>
+        </div>
+      )}
       {id !== 'u' && <Handle type="target" position={Position.Left} style={into} />}
       <Handle type="source" position={Position.Right} className="pipe-grip" style={out} title="拖到另一個元件，拉出管線" />
     </div>
@@ -235,6 +295,8 @@ const NEXT_TIER = { low: 'mid', mid: 'high' };
 
 // 伺服器機器大小（與 internal/domain/sim/sim.go 的 sizes 同步）：越大越不划算，遊戲開始後換規格要停機
 const SIZES = { S: { qps: 10, cost: 0.02 }, M: { qps: 40, cost: 0.05 }, L: { qps: 100, cost: 0.15 }, XL: { qps: 200, cost: 0.40 } };
+const DB_SIZES = { S: { qps: 15, cost: 0.032 }, M: { qps: 60, cost: 0.08 }, L: { qps: 150, cost: 0.24 }, XL: { qps: 300, cost: 0.64 } }; // 與 Go sizedQPS/sizes 一致
+const SIZE_TABLE = { WEB_SERVER: SIZES, DATABASE: DB_SIZES }; // 可選規格的元件
 const tierOf = (code, pid) => code?.[pid] ?? 'low';
 const sameCode = (a, b) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].every((k) => tierOf(a, k) === tierOf(b, k));
 const loadOf = (s) => (s && s.max_queue ? Math.min(1, Math.max(s.backlog / s.max_queue, s.capacity ? s.in_rps / s.capacity : 0)) : 0);
@@ -285,12 +347,14 @@ function Help({ components, onClose }) {
         {row('評分', '三顆星各自獨立：過關、總花費不超過門檻、整場滿意度達標。滿意度是準時完成的請求占全部請求的比例，被丟棄或太慢都算不滿意。門檻寫在右側「評分」。')}
         {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）。變淡彈開的球是被丟棄的請求。')}
         {row('入口', '所有請求從畫面上方落進入口，再沿管線送進系統。')}
-        {row('管線', '按住元件圖形拖到另一個元件放開即可建立；要移動元件請拖它下方的名稱。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
+        {row('元件', '從畫布左側的元件托盤把卡片拖進畫布放置，或點一下放到預設位置，同一種可以放很多台。點一下畫布上的元件可以換規格或移除（也可以按 Backspace）。')}
+        {row('管線', '按住元件圖形拖到另一個元件放開即可建立。入口、快取只有一個出口，伺服器每種目的地各一條，只有負載平衡器能一對多；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
         {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
-        {row('機器規格', 'S／M／L／XL 決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，機器要停機重啟。')}
+        {row('機器規格', '伺服器和資料庫各自選 S／M／L／XL，決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，那台機器要停機重啟。')}
         {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
         {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
-        {row('時間', '有新需求時會自動暫停。可隨時暫停、切換倍速或重來。')}
+        {row('預告', '重大事件發生前，左下角會出現預告並倒數；事件帶來的流量會在幾十秒內慢慢爬升。遊戲不會自己暫停。')}
+        {row('時間', '按「開始」後開始計時，可隨時暫停、切換倍速或重來。開始前調整都不用停機。')}
         <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
           <button onClick={onClose} style={{ padding: '6px 16px', background: HI, color: '#fff', border: `1px solid ${HI}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13, fontWeight: 600 }}>開始</button>
         </div>
@@ -299,15 +363,9 @@ function Help({ components, onClose }) {
   );
 }
 
-// 元件由工具列開關決定，管線由玩家自己拉；被移除的元件連帶移除它的管線
-function buildDesign(a, conns) {
-  const comps = [
-    { id: 'u', type: 'TRAFFIC_SOURCE' },
-    { id: 's', type: 'WEB_SERVER', properties: { instances: a.servers, size: a.size } },
-  ];
-  if (a.lb) comps.push({ id: 'lb', type: 'LOAD_BALANCER' });
-  if (a.cache) comps.push({ id: 'c', type: 'CACHE' });
-  if (a.db) comps.push({ id: 'db', type: 'DATABASE', properties: { instances: a.dbs } });
+// 元件由玩家從托盤放置（同類可以很多台），管線由玩家自己拉；被移除的元件連帶移除它的管線
+function buildDesign(parts, conns) {
+  const comps = [{ id: 'u', type: 'TRAFFIC_SOURCE' }, ...parts.map((pt) => ({ id: pt.id, type: pt.type, properties: pt.size ? { size: pt.size } : {} }))];
   const ids = new Set(comps.map((c) => c.id));
   return { id: 'proto', components: comps, connections: conns.filter((c) => ids.has(c.from_id) && ids.has(c.to_id)) };
 }
@@ -326,21 +384,46 @@ function reaches(conns, from, to) {
 }
 
 function Inner() {
-  const [arch, setArch] = useState({ servers: 1, size: 'S', lb: false, cache: false, db: false, dbs: 1 });
+  const [parts, setParts] = useState([]); // 玩家放的元件 {id, type, n, size}；開局只有入口
   const [conns, setConns] = useState([]); // 玩家拉的管線
   const [levelInfo, setLevelInfo] = useState(null);
+  const [levels, setLevels] = useState([]);
   const has = (type) => levelInfo?.components.includes(type); // 只顯示本關開放的組件
-  const design = useMemo(() => buildDesign(arch, conns), [arch, conns]);
+  const design = useMemo(() => buildDesign(parts, conns), [parts, conns]);
+  const seq = useRef(0);
+  const addPart = (pt, at) => {
+    const id = `${pt.prefix}${++seq.current}`;
+    if (at) dropAt.current[id] = at;
+    setParts((ps) => {
+      const same = ps.filter((x) => x.type === pt.type);
+      return [...ps, { id, type: pt.type, n: Math.max(0, ...same.map((x) => x.n)) + 1, size: SIZE_TABLE[pt.type] ? 'S' : undefined }];
+    });
+  };
+  const removePart = (id) => {
+    setParts((ps) => ps.filter((x) => x.id !== id));
+    setConns((cs) => cs.filter((c) => c.from_id !== id && c.to_id !== id));
+  };
+  const setSize = (id, size) => setParts((ps) => ps.map((x) => (x.id === id ? { ...x, size } : x)));
   const onConnect = ({ source, target }) => {
     if (source === target || target === 'u' || conns.some((c) => c.from_id === source && c.to_id === target)) return; // 入口只出不進
-    if (reaches(design.connections, source, target)) { setErr('管線不能接成迴圈'); return; }
+    const typeOf = (id) => (id === 'u' ? 'TRAFFIC_SOURCE' : parts.find((x) => x.id === id)?.type);
+    const src = typeOf(source), dst = typeOf(target);
+    if (src === 'DATABASE') { setErr('資料庫是終點，不能再往外接'); return; }
+    // 出口限制：只有負載平衡器能一對多；伺服器每種目的地各一條（例如同時接快取和資料庫）；其他只有一個出口。超過就由新管線取代舊的
+    const replaced = (c) => c.from_id === source && src !== 'LOAD_BALANCER' && (src !== 'WEB_SERVER' || typeOf(c.to_id) === dst);
+    const kept = design.connections.filter((c) => !replaced(c));
+    if (reaches(kept, source, target)) { setErr('管線不能接成迴圈'); return; }
     setErr('');
-    setConns((cs) => [...cs, { from_id: source, to_id: target, traffic_type: '' }]);
+    setConns((cs) => [...cs.filter((c) => !replaced(c)), { from_id: source, to_id: target, traffic_type: '' }]);
   };
   // 依起訖點找管線更新（拖曳中物件會一直換新，不能用物件本身比對）
   const updateConn = (c, f) => setConns((cs) => cs.map((x) => (x.from_id === c.from_id && x.to_id === c.to_id ? f(x) : x)));
   const removeConn = (id) => setConns((cs) => cs.filter((c) => `${c.from_id}-${c.to_id}` !== id));
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
+  const handleNodesChange = (changes) => { // 按 Delete 刪節點 = 移除元件
+    changes.forEach((c) => { if (c.type === 'remove') removePart(c.id); });
+    onNodesChange(changes.filter((c) => c.type !== 'remove'));
+  };
   const edges = useMemo(() => design.connections.map((c) => ({
     id: `${c.from_id}-${c.to_id}`, source: c.from_id, target: c.to_id, type: 'pipe',
     data: {
@@ -350,7 +433,8 @@ function Inner() {
       onRemove: () => removeConn(`${c.from_id}-${c.to_id}`),
     },
   })), [design]);
-  const { getInternalNode, getViewport, fitView } = useReactFlow();
+  const { getInternalNode, getViewport, fitView, screenToFlowPosition } = useReactFlow();
+  const dropAt = useRef({}); // 從托盤拖進來的落點（流程圖座標）
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
 
@@ -367,14 +451,19 @@ function Inner() {
 
   // 節點跟著架構增減，保留玩家拖過的位置
   useEffect(() => {
-    setNodes((prev) => design.components.map((c) => prev.find((n) => n.id === c.id) ?? {
-      id: c.id, type: 'glyph', dragHandle: '.node-drag', position: { x: NODE_POS[c.id].x, y: NODE_POS[c.id].y }, data: {},
+    const noLB = !levelInfo?.components.includes('LOAD_BALANCER'); // 本關沒有 LB 就不留那一排空位
+    setNodes((prev) => design.components.map((c) => {
+      const old = prev.find((n) => n.id === c.id);
+      if (old) return old;
+      const [x, y] = TYPE_POS[c.type], n = parts.find((pt) => pt.id === c.id)?.n ?? 1;
+      return { id: c.id, type: 'glyph', dragHandle: '.node-drag', deletable: c.id !== 'u', data: {},
+        position: dropAt.current[c.id] ?? { x: x + (n - 1) * 190, y: y - (c.id !== 'u' && noLB ? 200 : 0) } };
     }));
-  }, [design, setNodes]);
+  }, [design, parts, setNodes, levelInfo]);
 
   // 組件增減時重新取景，避免新組件跑出畫面
   useEffect(() => {
-    const id = setTimeout(() => fitView({ padding: 0.3, maxZoom: 1.8, duration: 300 }), 50);
+    const id = setTimeout(() => fitView({ padding: 0.2, maxZoom: 1.8, duration: 300 }), 50);
     return () => clearTimeout(id);
   }, [nodes.length, fitView]);
 
@@ -382,23 +471,28 @@ function Inner() {
   const liveNodes = useMemo(() => {
     return nodes.map((n) => {
       const stat = ui?.nodes?.find((x) => x.id === n.id);
-      const count = n.id === 's' ? arch.servers : n.id === 'db' ? arch.dbs : 1;
+      const pt = parts.find((x) => x.id === n.id), type = pt?.type ?? 'TRAFFIC_SOURCE';
+      const many = pt && parts.filter((x) => x.type === type).length > 1;
       return {
         ...n, data: {
-          stat, count, type: design.components.find((c) => c.id === n.id)?.type, size: n.id === 's' ? arch.size : null,
+          stat, type, size: pt?.size, sizes: SIZE_TABLE[type], label: TYPE_LABEL[type] + (many ? ` ${pt.n}` : ''),
+          onSize: (k) => setSize(n.id, k), onRemove: () => removePart(n.id),
           instances: stat?.instances, latest: ui?.code, profiles: ui?.profile_def ?? [],
           onDeploy: (idx) => setErr(window.goSimDeploy(n.id, JSON.stringify(idx)) ?? ''),
         },
       };
     });
-  }, [nodes, ui, arch, design]);
+  }, [nodes, ui, parts]);
 
   // 載入 WASM（與 App.jsx 相同方式）
   useEffect(() => {
     const go = new window.Go();
     WebAssembly.instantiateStreaming(fetch('main.wasm'), go.importObject).then((r) => {
       go.run(r.instance);
-      setLevelInfo(JSON.parse(window.goListLevels()).find((l) => l.id === LEVEL_ID));
+      const all = JSON.parse(window.goListLevels()), lv = all.find((l) => l.id === LEVEL_ID);
+      if (!lv) { setErr(`找不到關卡 ${LEVEL_ID}`); return; }
+      setLevels(all);
+      setLevelInfo(lv);
       setReady(true);
     }).catch((e) => setErr(`WASM 載入失敗：${e}`));
   }, []);
@@ -576,8 +670,7 @@ function Inner() {
         res = JSON.parse(window.goSimTick(dt));
         if (res.error) { setErr(res.error); return; }
         for (const ev of res.fired ?? []) {
-          setBanner({ message: ev.message, rules: (ev.add ?? []).map((r) => r.text), meteor: !!ev.meteor });
-          if (ev.pause) { ctl.current.paused = true; setPaused(true); }
+          setBanner({ message: ev.message, rules: (ev.add ?? []).map((r) => r.text), meteor: !!ev.meteor, at: performance.now() });
         }
         if (res.status !== 'running') { over = true; setUi(res); }
       }
@@ -666,6 +759,11 @@ function Inner() {
   // 教學說明：第一次進來自動打開，之後從「說明」按鈕打開
   const [help, setHelp] = useState(() => !localStorage.getItem('sdg-help-seen'));
   const closeHelp = () => { localStorage.setItem('sdg-help-seen', '1'); setHelp(false); };
+  useEffect(() => { // 遊戲進行中，事件橫幅 6 秒後自己收起；暫停時保留
+    if (!banner || paused) return;
+    const id = setTimeout(() => setBanner(null), 6000);
+    return () => clearTimeout(id);
+  }, [banner, paused]);
   const restart = () => { setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1); };
   const btn = { padding: '6px 12px', background: CARD, color: INK, border: `1px solid ${LINE}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13 };
   const primary = { ...btn, background: HI, border: `1px solid ${HI}`, color: BG, fontWeight: 600 };
@@ -678,19 +776,14 @@ function Inner() {
     </span>
   );
   const divider = <span style={{ width: 1, alignSelf: 'stretch', background: LINE }} />;
-  const set = (patch) => setArch((a) => ({ ...a, ...patch }));
   const over = ui && ui.status !== 'running';
-  const stepper = (label, value, onDec, onInc) => (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-      <span style={caption}>{label}</span>
-      <button style={{ ...btn, padding: '2px 8px' }} onClick={onDec}>−</button>
-      <span style={{ fontFamily: MONO }}>{value}</span>
-      <button style={{ ...btn, padding: '2px 8px' }} onClick={onInc}>+</button>
-    </span>
-  );
-  const toggle = (label, on, onChange) => (
-    <button style={{ ...btn, background: on ? INK : CARD, color: on ? BG : INK, border: `1px solid ${on ? INK : LINE}` }} onClick={() => onChange(!on)}>{on ? '✓' : '+'} {label}</button>
-  );
+  const dropPart = (e) => {
+    const pt = PARTS.find((x) => x.type === e.dataTransfer.getData('application/sdg-part'));
+    if (!pt) return;
+    const f = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    addPart(pt, { x: f.x - NODE_W / 2, y: f.y - BASE_Y + 30 }); // 游標對準圖形中央
+  };
+  const next = levels[levels.findIndex((l) => l.id === LEVEL_ID) + 1];
   const okCount = (ui?.rules ?? []).filter((r) => r.ok).length;
 
   return (
@@ -699,7 +792,7 @@ function Inner() {
         <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5 }}>{levelInfo?.title ?? '載入中…'}</span>
         <span style={{ fontFamily: MONO, fontSize: 13, color: MUTED }}>{(ui?.t ?? 0).toFixed(0)} / {levelInfo?.duration_sec ?? '-'} s</span>
         <span style={{ flex: 1 }} />
-        <button style={paused ? primary : btn} disabled={over} onClick={() => { setPaused((p) => !p); setBanner(null); }}>{paused ? '▶ 繼續' : '❚❚ 暫停'}</button>
+        <button style={paused ? primary : btn} disabled={over} onClick={() => { setPaused((p) => !p); setBanner(null); }}>{paused ? ((ui?.t ?? 0) > 0 ? '▶ 繼續' : '▶ 開始') : '❚❚ 暫停'}</button>
         <span style={{ display: 'inline-flex', marginLeft: 1 }}>
           {[1, 2, 4].map((v) => <button key={v} style={{ ...seg(speed === v), fontFamily: MONO }} onClick={() => setSpeed(v)}>{v}×</button>)}
         </span>
@@ -707,25 +800,6 @@ function Inner() {
         <button style={btn} onClick={() => setHelp(true)}>說明</button>
       </div>
       <div style={{ padding: '10px 20px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
-        {has('WEB_SERVER') && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <span style={caption}>機器規格</span>
-            <span style={{ display: 'inline-flex', marginLeft: 1 }}>
-              {Object.entries(SIZES).map(([k, v]) => ( // 換規格：上線前免費，之後要停機
-                <button key={k} style={seg(arch.size === k)} disabled={over}
-                  title={`每秒 ${v.qps} 個請求，$${v.cost.toFixed(2)}/秒；遊戲開始後換規格要停機`} onClick={() => set({ size: k })}>
-                  <b>{k}</b> <span style={{ fontFamily: MONO, fontSize: 11, opacity: 0.75 }}>{v.qps}/s ${v.cost.toFixed(2)}</span>
-                </button>
-              ))}
-            </span>
-          </span>
-        )}
-        {has('LOAD_BALANCER') && toggle('負載平衡器', arch.lb, (v) => set({ lb: v }))}
-        {has('LOAD_BALANCER') && stepper('台數', arch.servers, () => set({ servers: Math.max(1, arch.servers - 1) }), () => set({ servers: arch.servers + 1 }))}
-        {has('CACHE') && toggle('快取', arch.cache, (v) => set({ cache: v }))}
-        {has('DATABASE') && toggle('資料庫', arch.db, (v) => set({ db: v }))}
-        {arch.db && stepper('資料庫台數', arch.dbs, () => set({ dbs: Math.max(1, arch.dbs - 1) }), () => set({ dbs: arch.dbs + 1 }))}
-        {(ui?.profile_def ?? []).length > 0 && divider}
         {(ui?.profile_def ?? []).map((p) => { // 花錢請工程師升級某類請求的程式碼；買了要部署到伺服器才生效
           const cur = tierOf(ui.code, p.id), next = NEXT_TIER[cur];
           return (
@@ -762,18 +836,30 @@ function Inner() {
       </div>
       {err && <div style={{ padding: '8px 20px', color: ACCENT, borderBottom: `1px solid ${LINE}` }}>⚠ {err}</div>}
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        <div ref={wrapRef} style={{ flex: 1, position: 'relative', margin: 14, border: `1px solid ${LINE}`, borderRadius: 10, background: BG, overflow: 'hidden' }}>
-          <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange}
-            onConnect={onConnect} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.3, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
+        <div ref={wrapRef} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/sdg-part')) e.preventDefault(); }} onDrop={dropPart}
+          style={{ flex: 1, position: 'relative', margin: 14, border: `1px solid ${LINE}`, borderRadius: 10, background: BG, overflow: 'hidden' }}>
+          <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={handleNodesChange}
+            onConnect={onConnect} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
             <Background color="#e2e2dd" gap={24} size={1.2} />
           </ReactFlow>
+          {levelInfo && <Tray parts={PARTS.filter((pt) => has(pt.type))} placed={parts} onAdd={(pt) => addPart(pt)} />}
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
           {banner && !over && (
-            <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', width: 'min(520px, 90%)', padding: '14px 18px', borderRadius: 8, background: CARD, border: `1px solid ${LINE}`, borderLeft: `3px solid ${HI}`, boxShadow: '0 4px 16px rgba(0,0,0,0.06)' }}>
+            <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', width: 'min(520px, 90%)', padding: '14px 18px', borderRadius: 8, background: CARD, border: `1px solid ${LINE}`, borderLeft: `3px solid ${HI}`, boxShadow: '0 4px 16px rgba(0,0,0,0.06)', pointerEvents: 'none' }}> {/* 不擋住底下的元件，只有 × 可點 */}
               <div style={{ ...caption, marginBottom: 6 }}>{banner.meteor ? '突發事件' : '事件'} · {(ui?.t ?? 0).toFixed(0)}s</div>
               <div style={{ fontSize: 15, lineHeight: 1.7 }}>{banner.message}</div>
               {banner.rules.map((r) => <div key={r} style={{ marginTop: 6, fontSize: 13 }}><span style={{ color: HI }}>新需求</span>{' '}{r}</div>)}
-              {!paused && <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}><button style={btn} onClick={() => setBanner(null)}>知道了</button></div>}
+              <button aria-label="關閉" style={{ pointerEvents: 'auto', position: 'absolute', top: 6, right: 8, border: 'none', background: 'none', color: MUTED, cursor: 'pointer', fontSize: 16 }} onClick={() => setBanner(null)}>×</button>
+            </div>
+          )}
+          {!over && ui?.upcoming?.length > 0 && ( // 預告：事件前倒數，讓玩家有時間準備
+            <div style={{ position: 'absolute', left: 16, bottom: 16, width: 'min(360px, 60%)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {ui.upcoming.map((u) => (
+                <div key={u.forecast} style={{ padding: '10px 14px', borderRadius: 8, background: CARD, border: `1px solid ${LINE}`, borderLeft: `3px solid ${WARN}`, boxShadow: '0 4px 16px rgba(0,0,0,0.06)' }}>
+                  <div style={{ ...caption, display: 'flex', justifyContent: 'space-between' }}><span>預告</span><span style={{ fontFamily: MONO, color: INK }}>{Math.ceil(u.in_sec)} 秒後</span></div>
+                  <div style={{ fontSize: 13, lineHeight: 1.6, marginTop: 4 }}>{u.forecast}</div>
+                </div>
+              ))}
             </div>
           )}
           {help && <Help components={levelInfo?.components ?? []} onClose={closeHelp} />}
@@ -784,7 +870,10 @@ function Inner() {
                 <div style={{ fontSize: 26, fontWeight: 700, margin: '6px 0', color: ui.status === 'won' ? INK : ACCENT }}>{ui.status === 'won' ? '過關' : '失敗'}</div>
                 {ui.status === 'won' && <div style={{ fontSize: 26, letterSpacing: 4, color: HI }}>{'★'.repeat(ui.stars)}<span style={{ color: LINE }}>{'★'.repeat(3 - ui.stars)}</span></div>}
                 <div style={{ margin: '10px 0 16px', color: MUTED, fontSize: 13 }}>{ui.status === 'won' ? `總花費 $${ui.spent.toFixed(1)}（≤ $${levelInfo.star_cost}）· 整場滿意度 ${(ui.overall_sat * 100).toFixed(1)}%（≥ ${Math.round(levelInfo.star_sat * 100)}%）` : ui.fail_reason}</div>
-                <button style={primary} onClick={restart}>↺ 再玩一次</button>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                  <button style={ui.status === 'won' && next ? btn : primary} onClick={restart}>↺ 再玩一次</button>
+                  {ui.status === 'won' && next && <a href={`?level=${next.id}`} style={{ ...primary, textDecoration: 'none' }}>下一關：{next.title} →</a>}
+                </div>
               </div>
             </div>
           )}

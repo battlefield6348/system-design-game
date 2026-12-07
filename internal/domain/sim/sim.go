@@ -31,6 +31,22 @@ var sizes = map[string]struct{ qps, cost float64 }{
 // ResizeSec 是伺服器換規格的停機時間
 const ResizeSec = 8.0
 
+// sizedQPS：可選大小的組件在 M 規格時的容量（資料庫選了大小就不再用預設容量）
+var sizedQPS = map[component.Type]float64{component.WebServer: 40, component.Database: 60}
+
+// RampSec：開場後事件帶來的流量在這段時間內線性長上去，不會一瞬間灌進來
+const RampSec = 20.0
+
+// ForecastSec：事件預設提前多久出現在預告欄
+const ForecastSec = 20.0
+
+// ramp 是正在爬升中的流量
+type ramp struct {
+	profile    string
+	perSec     float64
+	from, till float64
+}
+
 const defaultHitRate = 0.8
 
 // Sim 是一場進行中的關卡
@@ -50,6 +66,8 @@ type Sim struct {
 	traffic     []Traffic
 	rules       []Rule
 	redSince    map[string]float64
+	downUntil   map[string]float64 // 非伺服器組件（資料庫）換規格的停機結束時間
+	ramps       []ramp
 	happySum    float64 // 整場累計：滿意請求數、送出請求數（第三顆星用）
 	offeredSum  float64
 	meteorUntil float64
@@ -61,7 +79,7 @@ type Sim struct {
 
 // New 建立一場關卡
 func New(level *Level, d *design.Design) (*Sim, error) {
-	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, status: "running"}
+	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, downUntil: map[string]float64{}, status: "running"}
 	return s, s.SetDesign(d)
 }
 
@@ -104,6 +122,9 @@ func (s *Sim) SetDesign(d *design.Design) error {
 	}
 	for id, c := range comps {
 		old, ok := s.comps[id]
+		if ok && s.t > 0 && c.Type != component.WebServer && old.Properties["size"] != c.Properties["size"] {
+			s.downUntil[id] = s.t + ResizeSec // 資料庫換規格同樣要停機
+		}
 		if ok && s.t > 0 && c.Type == component.WebServer && old.Properties["size"] != c.Properties["size"] {
 			_, n := specOf(c)
 			for _, in := range s.instances(id, int(n)) { // 換規格要關機重開；上線前調整不算
@@ -149,8 +170,10 @@ func specOf(c component.Component) (sp spec, instances float64) {
 	if c.OperationalCost > 0 {
 		sp.cost = c.OperationalCost
 	}
-	if sz, ok := sizes[fmt.Sprint(c.Properties["size"])]; ok && c.Type == component.WebServer {
-		sp.maxQPS, sp.cost = sp.maxQPS*sz.qps, sp.cost*sz.cost
+	if sz, ok := sizes[fmt.Sprint(c.Properties["size"])]; ok {
+		if q, ok := sizedQPS[c.Type]; ok {
+			sp.maxQPS, sp.cost = q*sz.qps, sp.cost*sz.cost
+		}
 	}
 	return sp, math.Max(1, num(c.Properties, "instances", 1))
 }
@@ -188,6 +211,25 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		s.fired++
 		s.apply(ev)
 		res.Fired = append(res.Fired, ev)
+	}
+	for _, r := range s.ramps {
+		if step := math.Min(s.t, r.till) - math.Max(s.t-dt, r.from); step > 0 {
+			for i := range s.traffic {
+				if s.traffic[i].Profile.ID == r.profile {
+					s.traffic[i].RPS = math.Max(0, s.traffic[i].RPS+r.perSec*step)
+				}
+			}
+		}
+	}
+	res.Upcoming = []Upcoming{}
+	for _, ev := range s.level.Events[s.fired:] {
+		lead := ev.LeadSec
+		if lead == 0 {
+			lead = ForecastSec
+		}
+		if ev.Forecast != "" && ev.AtSec-s.t <= lead {
+			res.Upcoming = append(res.Upcoming, Upcoming{ev.Forecast, ev.AtSec - s.t})
+		}
 	}
 
 	mul := 1.0
@@ -263,6 +305,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			} else {
 				for pid := range share {
 					nodeLat[pid] = sp.baseLat
+				}
+				if left := s.downUntil[id] - s.t; left > 0 {
+					capacity, stat.DownLeft = 0, left
 				}
 			}
 			offered := total*dt + s.backlog[id]
@@ -425,6 +470,10 @@ func (s *Sim) apply(ev Event) {
 	}
 	s.rules = append(s.rules, ev.Add...)
 	for _, tr := range ev.Traffic {
+		if ev.AtSec > 0 { // 開場流量直接到位，之後的流量用爬升的
+			s.ramps = append(s.ramps, ramp{tr.Profile.ID, tr.RPS / RampSec, ev.AtSec, ev.AtSec + RampSec})
+			tr.RPS = 0
+		}
 		merged := false
 		for i := range s.traffic {
 			if s.traffic[i].Profile.ID == tr.Profile.ID {

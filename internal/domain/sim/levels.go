@@ -58,7 +58,7 @@ var (
 
 // Levels 是所有關卡；每次呼叫回傳新副本（Rule 內含閉包，不可共用狀態）
 func Levels() []*Level {
-	return []*Level{level1(), levelComments()}
+	return append(chapter1(), levelComments())
 }
 
 // LevelByID 依 ID 取得關卡
@@ -69,36 +69,6 @@ func LevelByID(id string) (*Level, error) {
 		}
 	}
 	return nil, fmt.Errorf("找不到關卡 %s", id)
-}
-
-// level1：只有一台伺服器，流量由少到多，學會挑機器大小（垂直擴充）與它的天花板
-func level1() *Level {
-	return &Level{
-		ID:          "blog",
-		Title:       "第 1 關：個人部落格",
-		DurationSec: 300,
-		GraceSec:    15,
-		StarCost:    50, // 提早換規格、新聞後降回 ≈ $49 / 91% 三星；換得太晚會停機掉滿意度；全程 XL 滿意但花 $120
-		StarSat:     0.9,
-		Growth:      &Growth{PerHappy: 0.002, PerUnhappy: 0.005, SlowMS: 500}, // 流失慢：超載不會因人跑光而自癒
-		Components:  []component.Type{component.TrafficSource, component.WebServer},
-		Events: []Event{
-			{AtSec: 0, Message: "你的部落格上線了，目前只有朋友會來看文章。", Pause: true,
-				Traffic: []Traffic{{Profile: readPost, RPS: 2}},
-				Add: []Rule{
-					MaxDropRate("read_ok", "讀文章丟棄率 < 1%", readPost.ID, 1),
-					MaxLatency("read_fast", "讀文章延遲 < 300ms", readPost.ID, 300),
-				}},
-			{AtSec: 60, Message: "朋友把文章分享到社群，讀者變多了。", Pause: true,
-				Traffic: []Traffic{{Profile: readPost, RPS: 8}}},
-			{AtSec: 120, Message: "文章被大型論壇轉貼，讀者大量湧入。", Pause: true,
-				Traffic: []Traffic{{Profile: readPost, RPS: 40}}},
-			{AtSec: 170, Message: "記者來信：10 秒後新聞會報導你的部落格，流量將暴增 3 倍！", Pause: true},
-			{AtSec: 180, Message: "☄️ 上新聞了！流量 ×3 持續 30 秒！",
-				Meteor: &Meteor{Multiplier: 3, DurationSec: 30}},
-			{AtSec: 240, Message: "新聞熱潮退了，讀者還在。"},
-		},
-	}
 }
 
 // levelComments 是舊第 1 關（留言、資料庫、快取），之後拆成第 3、4 關
@@ -113,24 +83,24 @@ func levelComments() *Level {
 		Growth:      &Growth{PerHappy: 0.002, PerUnhappy: 0.02, SlowMS: 500},
 		Components:  []component.Type{component.TrafficSource, component.WebServer, component.Database, component.Cache, component.LoadBalancer},
 		Events: []Event{
-			{AtSec: 0, Message: "你的部落格上線了！讀者開始來看文章。", Pause: true,
+			{AtSec: 0, Message: "你的部落格上線了！讀者開始來看文章。",
 				Traffic: []Traffic{{Profile: readPost, RPS: 5}},
 				Add: []Rule{
 					MaxDropRate("read_ok", "讀文章丟棄率 < 1%", readPost.ID, 1),
 					MaxCost("budget", "成本 < $0.25/秒", 0.25),
 				}},
-			{AtSec: 60, Message: "新功能：讀者可以留言了。留言是寫入，不能遺失。", Pause: true,
+			{AtSec: 60, Message: "新功能：讀者可以留言了。留言是寫入，不能遺失。", Forecast: "留言功能即將上線：留言是寫入，必須存進資料庫、不能遺失。",
 				Traffic: []Traffic{{Profile: writeComment, RPS: 1}},
 				Add: []Rule{
 					MaxDropRate("write_ok", "留言不可遺失（丟棄率 < 0.1%）", writeComment.ID, 0.1),
 					MustCompleteAt("write_db", "留言必須寫進資料庫", writeComment.ID, component.Database),
 				}},
-			{AtSec: 120, Message: "讀者變多了，大家開始抱怨網頁很慢。", Pause: true,
+			{AtSec: 120, Message: "讀者變多了，大家開始抱怨網頁很慢。", Forecast: "讀者持續增加，網頁速度會被要求在 300ms 內。",
 				Traffic: []Traffic{{Profile: readPost, RPS: 10}},
 				Add:     []Rule{MaxLatency("read_fast", "讀文章延遲 < 300ms", readPost.ID, 300)}},
-			{AtSec: 180, Message: "☄️ 隕石：你的文章上了熱門榜！流量 ×4 持續 30 秒！",
+			{AtSec: 180, Message: "☄️ 隕石：你的文章上了熱門榜！流量 ×4 持續 30 秒！", Forecast: "你的文章快擠進熱門榜了，流量可能暴增 4 倍、持續 30 秒。",
 				Meteor: &Meteor{Multiplier: 4, DurationSec: 30}},
-			{AtSec: 240, Message: "老闆加了預算，但要求網頁更快。", Pause: true,
+			{AtSec: 240, Message: "老闆加了預算，但要求網頁更快。", Forecast: "老闆說會加預算（成本 < $0.40/秒），但讀文章延遲要壓到 150ms 內。",
 				Remove: []string{"budget", "read_fast"},
 				Add: []Rule{
 					MaxCost("budget2", "成本 < $0.40/秒", 0.40),

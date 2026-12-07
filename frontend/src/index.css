@@ -70,3 +70,13 @@ button:focus-visible {
 /* 機器圖形就是拉管線的出口：游標變十字，滑過時出現虛線框 */
 .pipe-grip { cursor: crosshair; }
 .pipe-grip:hover { outline: 1.5px dashed #4257d8; outline-offset: 2px; }
+
+/* 節點塞住時外框閃紅 */
+.jam { animation: jam 1s ease-in-out infinite; }
+@keyframes jam { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .jam { animation: none; opacity: 0.3; } }
+
+/* 元件托盤卡片：滑過浮起 */
+.part-card { transition: transform 0.12s, box-shadow 0.12s; }
+.part-card[draggable="true"]:hover { transform: translateY(-2px); box-shadow: 0 5px 0 rgba(0,0,0,0.14) !important; }
+.part-card[draggable="true"]:active { transform: translateY(1px); box-shadow: 0 1px 0 rgba(0,0,0,0.12) !important; }
