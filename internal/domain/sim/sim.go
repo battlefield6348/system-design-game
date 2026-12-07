@@ -50,6 +50,8 @@ type Sim struct {
 	traffic     []Traffic
 	rules       []Rule
 	redSince    map[string]float64
+	happySum    float64 // 整場累計：滿意請求數、送出請求數（第三顆星用）
+	offeredSum  float64
 	meteorUntil float64
 	meteorMul   float64
 	spent       float64
@@ -172,7 +174,7 @@ type bucket struct{ rps, latSum float64 } // latSum = Σ rps×延遲，用來算
 
 // Tick 推進 dt 秒並回傳結果；關卡結束後時間不再前進
 func (s *Sim) Tick(dt float64) *TickResult {
-	res := &TickResult{Profiles: map[string]*ProfileStat{}}
+	res := &TickResult{Profiles: map[string]*ProfileStat{}, Edges: []EdgeFlow{}} // Edges 不留 nil：前端拿到 [] 而不是 null
 	if s.status == "running" {
 		s.t += dt
 	} else {
@@ -365,11 +367,11 @@ func (s *Sim) Tick(dt float64) *TickResult {
 	res.Status, res.FailReason = s.status, s.failReason
 	if s.status == "won" {
 		res.Stars = 1
-		if s.spent <= s.level.StarCost[1] {
-			res.Stars = 2
+		if s.spent <= s.level.StarCost {
+			res.Stars++
 		}
-		if s.spent <= s.level.StarCost[0] {
-			res.Stars = 3
+		if res.OverallSat >= s.level.StarSat {
+			res.Stars++
 		}
 	}
 	return res
@@ -400,7 +402,12 @@ func (s *Sim) grow(res *TickResult, dt float64) {
 			s.traffic[i].RPS = math.Max(0, s.traffic[i].RPS+delta*dt)
 		}
 	}
-	res.Satisfaction = 1
+	s.happySum += math.Min(happyAll, offeredAll) * dt
+	s.offeredSum += offeredAll * dt
+	res.Satisfaction, res.OverallSat = 1, 1
+	if s.offeredSum > 0 {
+		res.OverallSat = s.happySum / s.offeredSum
+	}
 	if offeredAll > 0 {
 		res.Satisfaction = math.Min(1, happyAll/offeredAll)
 	}

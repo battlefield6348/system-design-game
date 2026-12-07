@@ -192,7 +192,7 @@ func TestCommentsGoodDesignWins(t *testing.T) {
 	if r.Status != "won" || r.Stars < 1 {
 		t.Fatalf("good design should win, got %s at %.0f: %s", r.Status, r.T, r.FailReason)
 	}
-	t.Logf("spent $%.2f, stars %d", r.Spent, r.Stars)
+	t.Logf("sat=%.3f spent $%.2f, stars %d", r.OverallSat, r.Spent, r.Stars)
 }
 
 func TestCommentsScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
@@ -219,6 +219,7 @@ func TestCommentsScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
 			s.SetDesign(mk(1))
 		}
 	}
+	t.Logf("sat=%.3f spent=$%.2f", r.OverallSat, r.Spent)
 	if r.Status != "won" || r.Stars != 3 {
 		t.Fatalf("got %s stars=%d spent=%.2f %s", r.Status, r.Stars, r.Spent, r.FailReason)
 	}

@@ -59,13 +59,14 @@ func TestBlogStrategies(t *testing.T) {
 	}{
 		{"一直用 S", "S", nil, "failed", 0},
 		{"一直用 L（撐不住新聞）", "L", nil, "failed", 0},
-		{"一直用 XL（有錢任性）", "XL", nil, "won", 1},
-		{"逐步升級，新聞後降回", "S", map[float64]string{60: "M", 120: "L", 170: "XL", 215: "L"}, "won", 3},
-		{"逐步升級但不降回", "S", map[float64]string{60: "M", 120: "L", 170: "XL"}, "won", 2},
+		{"一直用 XL（滿意但太貴）", "XL", nil, "won", 2},
+		{"提早升級，新聞後降回", "S", map[float64]string{55: "M", 115: "L", 171: "XL", 241: "L"}, "won", 3},
+		{"流量來了才升級（停機掉滿意度）", "S", map[float64]string{60: "M", 120: "L", 170: "XL", 215: "L"}, "won", 2},
+		{"提早升級但不降回（太貴）", "S", map[float64]string{55: "M", 115: "L", 171: "XL"}, "won", 2},
 	}
 	for _, c := range cases {
 		r := playBlog(t, c.start, c.plan)
-		t.Logf("%s: %s t=%.0f spent=$%.1f stars=%d rps=%.1f %s", c.name, r.Status, r.T, r.Spent, r.Stars, r.Profiles[readPost.ID].OfferedRPS, r.FailReason)
+		t.Logf("%s: %s t=%.0f sat=%.3f spent=$%.1f stars=%d rps=%.1f %s", c.name, r.Status, r.T, r.OverallSat, r.Spent, r.Stars, r.Profiles[readPost.ID].OfferedRPS, r.FailReason)
 		if r.Status != c.want || r.Stars != c.stars {
 			t.Errorf("%s: want %s/%d★, got %s/%d★", c.name, c.want, c.stars, r.Status, r.Stars)
 		}

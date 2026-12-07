@@ -1,6 +1,6 @@
 // v2 遊戲畫面（預設首頁，舊畫面用 ?legacy）：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。規格見 DESIGN_V2.md。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ReactFlow, ReactFlowProvider, Background, EdgeLabelRenderer, Handle, Position, useNodesState, useReactFlow } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, EdgeLabelRenderer, Handle, Position, useInternalNode, useNodesState, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? 'blog'; // 關卡規劃見 LEVELS.md
@@ -25,11 +25,11 @@ const FONT = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sa
 const MONO = 'ui-monospace, "JetBrains Mono", "SFMono-Regular", Consolas, monospace';
 // 請求球從畫面上方隨機落下，掉進「入口」的漏斗，再從漏斗出口沿管線送到 LB 或伺服器
 const NODE_POS = {
-  u: { x: -240, y: 130, label: '入口' },
-  lb: { x: 0, y: 130, label: '負載平衡器' },
-  s: { x: 260, y: 130, label: '網頁伺服器' },
-  c: { x: 540, y: 0, label: '快取' },
-  db: { x: 800, y: 260, label: '資料庫' },
+  u: { x: 0, y: 0, label: '入口' },
+  lb: { x: 0, y: 200, label: '負載平衡器' },
+  s: { x: 0, y: 400, label: '網頁伺服器' },
+  c: { x: -200, y: 600, label: '快取' },
+  db: { x: 200, y: 600, label: '資料庫' },
 };
 // 請求球顏色依 HTTP 方法（色相沿用業界慣例：GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅），略降飽和度
 const METHOD_COLOR = { GET: '#4a7fe0', POST: '#3aa676', PUT: '#e8913a', PATCH: '#2fa7b0', DELETE: '#e05252' };
@@ -129,8 +129,13 @@ function GlyphNode({ id, data }) {
   const s = data.stat;
   const load = loadOf(s);
   const g = geo(data.type, data.size);
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => updateNodeInternals(id), [id, g.cy, g.hw, updateNodeInternals]); // 換規格後接點位置變了，要請 React Flow 重新量測
   const down = data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0);
-  const handle = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, top: g.cy };
+  // 拉管線：從右上角的小圓點拖到別的元件身上放開；入口點在元件中心（看不見），管線本身會自動接在外緣
+  const hx = data.type === 'TRAFFIC_SOURCE' ? FUNNEL.rimHalf : g.hw;
+  const out = { left: NODE_W / 2 + hx, top: g.seat + 2, right: 'auto', transform: 'translate(-50%, -50%)', width: 12, height: 12, background: CARD, border: `2px solid ${INK}` };
+  const into = { left: NODE_W / 2, top: g.cy, right: 'auto', transform: 'translate(-50%, -50%)', width: 1, height: 1, minWidth: 0, minHeight: 0, opacity: 0 };
   const led = down ? CARD : s?.in_rps ? loadColor(load) : CARD;
   return (
     <div style={{ width: NODE_W, display: 'flex', flexDirection: 'column', alignItems: 'center', fontFamily: FONT, color: INK }}>
@@ -147,25 +152,73 @@ function GlyphNode({ id, data }) {
         <span style={{ display: 'block', width: `${load * 100}%`, height: '100%', background: loadColor(load), transition: 'width 0.25s' }} />
       </span>}
       {data.instances?.length > 0 && <Machines data={data} />}
-      <Handle type="target" position={Position.Left} style={{ ...handle, left: NODE_W / 2 - g.hw }} />
-      <Handle type="source" position={Position.Right} style={{ ...handle, right: NODE_W / 2 - g.hw }} />
+      {id !== 'u' && <Handle type="target" position={Position.Left} style={into} />}
+      <Handle type="source" position={Position.Right} style={out} title="拖到另一個元件，拉出管線" />
     </div>
   );
 }
 const nodeTypes = { glyph: GlyphNode };
 
 // 管線：淡藍墨的寬帶 + 中間一條虛線（像輸送帶），球沿著它滾
-function PipeEdge({ sourceX, sourceY, targetX, targetY, label }) {
-  const d = `M${sourceX},${sourceY} L${targetX},${targetY}`;
+// 點標籤切換這條管線放行哪些請求（全部 → 讀 → 寫）；雙擊管線刪除
+const TRAFFIC_LABEL = { '': '全部', read: '讀', write: '寫' };
+const NEXT_TRAFFIC = { '': 'read', read: 'write', write: '' };
+// 管線是二次貝茲曲線：bend = 曲線中點相對直線中點的位移（流程圖座標），控制點 = 中點 + 2×bend，曲線剛好通過拖曳點
+const bezier = (p0, p1, p2, t) => ({ x: (1 - t) ** 2 * p0.x + 2 * (1 - t) * t * p1.x + t ** 2 * p2.x, y: (1 - t) ** 2 * p0.y + 2 * (1 - t) * t * p1.y + t ** 2 * p2.y });
+// 浮動管線：不限左右，管線從元件中心出發、接在元件外緣（橢圓）面向控制點的位置
+function anchorOf(n) {
+  if (!n) return null;
+  const p = n.internals.positionAbsolute, g = geo(n.data?.type, n.data?.size), funnel = n.data?.type === 'TRAFFIC_SOURCE';
+  return { x: p.x + NODE_W / 2, y: p.y + g.cy, rx: funnel ? 12 : g.hw + 6, ry: funnel ? 12 : g.h / 2 + 6, p, g };
+}
+const edgePoint = (a, toward) => {
+  const dx = toward.x - a.x, dy = toward.y - a.y, k = 1 / (Math.sqrt((dx / a.rx) ** 2 + (dy / a.ry) ** 2) || 1);
+  return { x: a.x + dx * k, y: a.y + dy * k };
+};
+// bend = 控制點相對兩元件中心連線中點的位移的一半（直線時為 0）
+function pipeGeom(a, b, bend) {
+  const bd = bend ?? { x: 0, y: 0 }, mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const p1 = { x: mid.x + 2 * bd.x, y: mid.y + 2 * bd.y };
+  return { p0: edgePoint(a, p1), p1, p2: edgePoint(b, p1), mid };
+}
+function PipeEdge({ source, target, data }) {
+  const { screenToFlowPosition } = useReactFlow();
+  const a = anchorOf(useInternalNode(source)), b = anchorOf(useInternalNode(target));
+  if (!a || !b) return null;
+  const { p0, p1, p2, mid } = pipeGeom(a, b, data.bend);
+  const { x: px, y: py } = bezier(p0, p1, p2, 0.5); // 拖曳點（曲線中點）
+  const d = `M${p0.x},${p0.y} Q${p1.x},${p1.y} ${p2.x},${p2.y}`;
+  // 拖曳中點把管線拉彎（讓曲線中點跟著游標）；雙擊中點恢復直線
+  const startBend = (e) => {
+    e.stopPropagation();
+    const move = (ev) => {
+      const f = screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+      data.onBend({ x: (2 * f.x - (p0.x + p2.x) / 2 - mid.x) / 2, y: (2 * f.y - (p0.y + p2.y) / 2 - mid.y) / 2 });
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const at = (x, y) => ({ position: 'absolute', pointerEvents: 'all', transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` });
   return (
     <>
+      <path d={d} fill="none" stroke="transparent" strokeWidth={22} />
       <path d={d} fill="none" stroke="#e6e6e1" strokeWidth={12} strokeLinecap="round" />
       <path d={d} fill="none" stroke="#c9c9c2" strokeWidth={1} strokeDasharray="3 5" />
-      {label && (
-        <EdgeLabelRenderer>
-          <div style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${(sourceX + targetX) / 2}px, ${(sourceY + targetY) / 2 - 18}px)`, fontFamily: FONT, fontSize: 11, fontWeight: 600, color: MUTED, padding: '0 6px', background: CARD, border: `1px solid ${LINE}`, borderRadius: 4 }}>{label}</div>
-        </EdgeLabelRenderer>
-      )}
+      <EdgeLabelRenderer>
+        <div className="nodrag nopan" title="拖曳調整曲線；雙擊恢復直線" onPointerDown={startBend} onDoubleClick={(e) => { e.stopPropagation(); data.onBend(null); }}
+          style={{ ...at(px, py), width: 10, height: 10, borderRadius: 5, background: CARD, border: `1.5px solid ${MUTED}`, cursor: 'grab' }} />
+        <span className="nodrag nopan" style={{ ...at(px, py - 18), display: 'inline-flex', fontFamily: FONT, fontSize: 11, fontWeight: 600, background: CARD, border: `1px solid ${LINE}`, borderRadius: 4, overflow: 'hidden' }}>
+          <button title="點一下切換：全部 → 讀 → 寫" onClick={data.onCycle}
+            style={{ cursor: 'pointer', font: 'inherit', color: data.traffic ? INK : MUTED, padding: '0 6px', background: 'none', border: 'none' }}>
+            {TRAFFIC_LABEL[data.traffic]}
+          </button>
+          <button title="刪除這條管線" onClick={data.onRemove}
+            style={{ cursor: 'pointer', font: 'inherit', color: MUTED, padding: '0 5px', background: 'none', border: 'none', borderLeft: `1px solid ${LINE}` }}>
+            ×
+          </button>
+        </span>
+      </EdgeLabelRenderer>
     </>
   );
 }
@@ -210,35 +263,91 @@ function Machines({ data }) {
 }
 
 // 玩家的架構選擇 → 引擎吃的 Design JSON
-// 多台伺服器且本關開放負載平衡器時，流量先進 LB 再分給伺服器
-function buildDesign(a, withLB) {
+// 教學：各功能的用途（只在這裡說明，關卡進行中只描述情境與需求）
+const COMPONENT_HELP = {
+  WEB_SERVER: ['伺服器', '處理請求。容量由機器規格與台數決定，超過容量的請求會排隊，排滿就被丟棄。'],
+  LOAD_BALANCER: ['負載平衡器', '把進來的流量分給後面的多台伺服器。'],
+  CACHE: ['快取', '存放常被讀取的資料，命中的讀取直接回應，不必往後送。'],
+  DATABASE: ['資料庫', '永久保存資料，寫入的請求要送到這裡才算完成。'],
+};
+function Help({ components, onClose }) {
+  const row = (title, text) => (
+    <div key={title} style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: 12, padding: '8px 0', borderTop: `1px solid ${LINE}` }}>
+      <b style={{ fontSize: 13 }}>{title}</b><span style={{ fontSize: 13, lineHeight: 1.7, color: INK }}>{text}</span>
+    </div>
+  );
+  return (
+    <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(246,246,244,0.85)', zIndex: 10 }}>
+      <div style={{ width: 'min(620px, 92%)', maxHeight: '90%', overflowY: 'auto', padding: '20px 24px', borderRadius: 10, background: CARD, border: `1px solid ${LINE}`, boxShadow: '0 8px 24px rgba(0,0,0,0.08)' }}>
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10 }}>說明</div>
+        {row('目標', '關卡時間內讓右側需求清單維持達成。需求亮紅燈超過寬限秒數就失敗。')}
+        {row('評分', '三顆星各自獨立：過關、總花費不超過門檻、整場滿意度達標。滿意度是準時完成的請求占全部請求的比例，被丟棄或太慢都算不滿意。門檻寫在右側「評分」。')}
+        {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）。變淡彈開的球是被丟棄的請求。')}
+        {row('入口', '所有請求從畫面上方落進入口，再沿管線送進系統。')}
+        {row('管線', '從元件右上角的圓點拖到另一個元件建立。標籤決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
+        {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
+        {row('機器規格', 'S／M／L／XL 決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，機器要停機重啟。')}
+        {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
+        {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
+        {row('時間', '有新需求時會自動暫停。可隨時暫停、切換倍速或重來。')}
+        <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
+          <button onClick={onClose} style={{ padding: '6px 16px', background: HI, color: '#fff', border: `1px solid ${HI}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13, fontWeight: 600 }}>開始</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// 元件由工具列開關決定，管線由玩家自己拉；被移除的元件連帶移除它的管線
+function buildDesign(a, conns) {
   const comps = [
     { id: 'u', type: 'TRAFFIC_SOURCE' },
     { id: 's', type: 'WEB_SERVER', properties: { instances: a.servers, size: a.size } },
   ];
-  const conns = [];
-  if (withLB) {
-    comps.push({ id: 'lb', type: 'LOAD_BALANCER' });
-    conns.push({ from_id: 'u', to_id: 'lb' }, { from_id: 'lb', to_id: 's' });
-  } else conns.push({ from_id: 'u', to_id: 's' });
+  if (a.lb) comps.push({ id: 'lb', type: 'LOAD_BALANCER' });
   if (a.cache) comps.push({ id: 'c', type: 'CACHE' });
   if (a.db) comps.push({ id: 'db', type: 'DATABASE', properties: { instances: a.dbs } });
-  if (a.cache && a.db) conns.push({ from_id: 's', to_id: 'c', traffic_type: 'read' }, { from_id: 's', to_id: 'db', traffic_type: 'write' }, { from_id: 'c', to_id: 'db' });
-  else if (a.cache) conns.push({ from_id: 's', to_id: 'c', traffic_type: 'read' });
-  else if (a.db) conns.push({ from_id: 's', to_id: 'db' });
-  return { id: 'proto', components: comps, connections: conns };
+  const ids = new Set(comps.map((c) => c.id));
+  return { id: 'proto', components: comps, connections: conns.filter((c) => ids.has(c.from_id) && ids.has(c.to_id)) };
+}
+
+// 從 to 能不能沿現有管線走回 from（會形成迴圈）
+function reaches(conns, from, to) {
+  const seen = new Set(), stack = [to];
+  while (stack.length) {
+    const n = stack.pop();
+    if (n === from) return true;
+    if (seen.has(n)) continue;
+    seen.add(n);
+    for (const c of conns) if (c.from_id === n) stack.push(c.to_id);
+  }
+  return false;
 }
 
 function Inner() {
-  const [arch, setArch] = useState({ servers: 1, size: 'S', cache: false, db: false, dbs: 1 });
+  const [arch, setArch] = useState({ servers: 1, size: 'S', lb: false, cache: false, db: false, dbs: 1 });
+  const [conns, setConns] = useState([]); // 玩家拉的管線
   const [levelInfo, setLevelInfo] = useState(null);
   const has = (type) => levelInfo?.components.includes(type); // 只顯示本關開放的組件
-  const withLB = !!levelInfo?.components.includes('LOAD_BALANCER') && arch.servers > 1;
-  const design = useMemo(() => buildDesign(arch, withLB), [arch, withLB]);
+  const design = useMemo(() => buildDesign(arch, conns), [arch, conns]);
+  const onConnect = ({ source, target }) => {
+    if (source === target || target === 'u' || conns.some((c) => c.from_id === source && c.to_id === target)) return; // 入口只出不進
+    if (reaches(design.connections, source, target)) { setErr('管線不能接成迴圈'); return; }
+    setErr('');
+    setConns((cs) => [...cs, { from_id: source, to_id: target, traffic_type: '' }]);
+  };
+  // 依起訖點找管線更新（拖曳中物件會一直換新，不能用物件本身比對）
+  const updateConn = (c, f) => setConns((cs) => cs.map((x) => (x.from_id === c.from_id && x.to_id === c.to_id ? f(x) : x)));
+  const removeConn = (id) => setConns((cs) => cs.filter((c) => `${c.from_id}-${c.to_id}` !== id));
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const edges = useMemo(() => design.connections.map((c) => ({
     id: `${c.from_id}-${c.to_id}`, source: c.from_id, target: c.to_id, type: 'pipe',
-    label: c.traffic_type && (c.traffic_type === 'read' ? '讀' : '寫'),
+    data: {
+      traffic: c.traffic_type ?? '', bend: c.bend,
+      onCycle: () => updateConn(c, (x) => ({ ...x, traffic_type: NEXT_TRAFFIC[x.traffic_type ?? ''] })),
+      onBend: (bend) => updateConn(c, (x) => ({ ...x, bend })),
+      onRemove: () => removeConn(`${c.from_id}-${c.to_id}`),
+    },
   })), [design]);
   const { getInternalNode, getViewport, fitView } = useReactFlow();
   const wrapRef = useRef(null);
@@ -321,17 +430,21 @@ function Inner() {
 
     // 節點在流程圖座標中的位置：中心、左右半寬、半高、頂部（漏斗出口）；物理在這個座標系算，畫面縮放平移不影響
     const world = (id) => {
-      const n = getInternalNode(id);
-      if (!n) return null;
-      const p = n.internals.positionAbsolute, g = geo(n.data?.type, n.data?.size);
-      return { x: p.x + NODE_W / 2, y: p.y + g.cy, hw: g.hw, hh: g.h / 2, rim: p.y + g.seat, neck: p.y + BASE_Y - FUNNEL.neck, out: p.y + BASE_Y };
+      const a = anchorOf(getInternalNode(id));
+      return a && { ...a, rim: a.p.y + a.g.seat, neck: a.p.y + BASE_Y - FUNNEL.neck, out: a.p.y + BASE_Y };
     };
-    // 同上，換成畫面座標（畫管線上的球用）
-    const center = (id) => {
-      const w = world(id);
-      if (!w) return null;
-      const vp = getViewport();
-      return { x: w.x * vp.zoom + vp.x, y: w.y * vp.zoom + vp.y, hw: w.hw * vp.zoom };
+    // 兩節點間的管線（不分方向）與它的曲線
+    const pipeOf = (x, y) => {
+      const c = designRef.current.connections.find((e) => (e.from_id === x && e.to_id === y) || (e.from_id === y && e.to_id === x));
+      const a = c && world(c.from_id), b = c && world(c.to_id);
+      return a && b ? { c, ...pipeGeom(a, b, c.bend), b } : null;
+    };
+    // 請求從管線進到節點的門口：管線末端，以及往外的方向（排隊的球堆在這裡）
+    const doorOf = (from, to) => {
+      const g = pipeOf(from, to);
+      if (!g) return undefined;
+      const len = Math.hypot(g.p2.x - g.b.x, g.p2.y - g.b.y) || 1;
+      return { x: g.p2.x, y: g.p2.y, nx: (g.p2.x - g.b.x) / len, ny: (g.p2.y - g.b.y) / len };
     };
     const dropProb = (node) => {
       const ns = res.nodes.find((n) => n.id === node);
@@ -390,7 +503,7 @@ function Inner() {
         if (d.state !== 'fall' && d.state !== 'queue' && d.state !== 'dead') { d.x = undefined; continue; }
         const w = at(node);
         if (!w) continue;
-        if (d.x === undefined) Object.assign(d, { x: w.x - w.hw - BALL_R, y: w.y, vx: 0, vy: 0 }); // 從管線進門：出現在左側入口
+        if (d.x === undefined) Object.assign(d, { x: d.door?.x ?? w.x, y: d.door?.y ?? w.y, vx: 0, vy: 0 }); // 從管線進門：出現在管線末端
         if (d.state === 'dead' && !d.kicked) Object.assign(d, { kicked: true, vx: (d.jitter - 0.5) * 360, vy: -220 - d.jitter * 120 });
         d.entry = node === 'u';
         d.w = w;
@@ -404,7 +517,7 @@ function Inner() {
           let ax = 0, ay = GRAVITY;
           if (d.state === 'dead') { /* 只受重力，彈飛出去 */ }
           else if (d.entry) ax = (w.x - d.x) * 40 - d.vx * 12;
-          else { ax = (w.x - w.hw - 14 - d.x) * 40 - d.vx * 10; ay = (w.y - d.y) * 40 - d.vy * 10; }
+          else { const dr = d.door ?? { x: w.x - w.rx, y: w.y, nx: -1, ny: 0 }; ax = (dr.x + dr.nx * 12 - d.x) * 40 - d.vx * 10; ay = (dr.y + dr.ny * 12 - d.y) * 40 - d.vy * 10; }
           d.vx += ax * h; d.vy += ay * h;
           d.x += d.vx * h; d.y += d.vy * h;
           if (d.state === 'dead') continue;
@@ -419,7 +532,10 @@ function Inner() {
               d.y = floor; d.vy = 0; d.vx = 0;
               if (d.state === 'fall') d.landed = true;
             }
-          } else if (d.x > w.x - w.hw - BALL_R && Math.abs(d.y - w.y) < w.hh) { d.x = w.x - w.hw - BALL_R; d.vx = Math.min(0, d.vx); }
+          } else { // 元件外緣是實體：球不能擠進元件裡
+            const ex = (d.x - w.x) / (w.rx + BALL_R), ey = (d.y - w.y) / (w.ry + BALL_R), e2 = ex * ex + ey * ey;
+            if (e2 < 1 && e2 > 0) { const k = 1 / Math.sqrt(e2); d.x = w.x + (d.x - w.x) * k; d.y = w.y + (d.y - w.y) * k; d.vx *= 0.5; d.vy *= 0.5; }
+          }
         }
         if (solid.length > PHYS_MAX) continue;
         // 碰撞：空間雜湊格子，只比對鄰近格子裡的球
@@ -488,7 +604,7 @@ function Inner() {
           else if (d.state === 'inside' && d.t >= d.dur) d.returning ? passBack(d) : route(d);
           else if (d.state === 'hop' && d.t >= (d.returning ? RETURN_HOP_SEC : HOP_SEC)) {
             if (d.to === 'u') d.state = 'done'; // 回到使用者手上
-            else arrive(d, d.to);
+            else { if (!d.returning) d.door = doorOf(d.from, d.to); arrive(d, d.to); }
           }
         }
         dots = dots.filter((d) => d.state !== 'done' && !(d.state === 'dead' && d.t > 0.9));
@@ -499,8 +615,7 @@ function Inner() {
       ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const vp = getViewport(), zoom = vp.zoom, rad = BALL_R * zoom;
-      const centers = {};
-      for (const n of res.nodes) centers[n.id] = center(n.id);
+      const pipes = {}; // 本幀每條管線的曲線（流程圖座標），同一條只算一次
       const batches = {};
       for (const d of dots) {
         let x, y, alpha = d.returning ? 0.4 : 0.95, color = d.color;
@@ -509,13 +624,14 @@ function Inner() {
           x = d.x * zoom + vp.x;
           y = d.y * zoom + vp.y;
           if (d.state === 'dead') { alpha = Math.max(0, 1 - d.t / 0.9); color = d.dimColor; } // 被丟棄：變成黯淡色彈飛、淡出
-        } else if (d.state === 'hop') {
-          const a = centers[d.from], b = centers[d.to];
-          if (!a || !b) continue;
+        } else if (d.state === 'hop') { // 沿管線曲線走；回應走同一條管線的反方向
+          const key = d.from < d.to ? `${d.from}|${d.to}` : `${d.to}|${d.from}`;
+          const g = key in pipes ? pipes[key] : (pipes[key] = pipeOf(d.from, d.to));
+          if (!g) continue;
           const k = Math.min(1, d.t / (d.returning ? RETURN_HOP_SEC : HOP_SEC));
-          const ax = a.x + (d.returning ? -a.hw : a.hw), bx = b.x + (d.returning ? b.hw : -b.hw);
-          x = ax + (bx - ax) * k;
-          y = a.y + (b.y - a.y) * k + (d.jitter - 0.5) * 4 * zoom;
+          const pt = bezier(g.p0, g.p1, g.p2, g.c.from_id === d.from ? k : 1 - k);
+          x = pt.x * zoom + vp.x;
+          y = pt.y * zoom + vp.y + (d.jitter - 0.5) * 4 * zoom;
         } else if (d.state === 'inside') {
           continue; // 在機器裡處理中：看不到，負載由狀態燈與負載條表示
         } else continue;
@@ -546,6 +662,9 @@ function Inner() {
     if (ready && window.goSimSetDesign) setErr(window.goSimSetDesign(JSON.stringify(design)) ?? '');
   }, [design, ready]);
 
+  // 教學說明：第一次進來自動打開，之後從「說明」按鈕打開
+  const [help, setHelp] = useState(() => !localStorage.getItem('sdg-help-seen'));
+  const closeHelp = () => { localStorage.setItem('sdg-help-seen', '1'); setHelp(false); };
   const restart = () => { setBanner(null); setUi(null); setPaused(true); setRunId((n) => n + 1); };
   const btn = { padding: '6px 12px', background: CARD, color: INK, border: `1px solid ${LINE}`, borderRadius: 8, cursor: 'pointer', fontFamily: FONT, fontSize: 13 };
   const primary = { ...btn, background: HI, border: `1px solid ${HI}`, color: BG, fontWeight: 600 };
@@ -584,6 +703,7 @@ function Inner() {
           {[1, 2, 4].map((v) => <button key={v} style={{ ...seg(speed === v), fontFamily: MONO }} onClick={() => setSpeed(v)}>{v}×</button>)}
         </span>
         <button style={btn} onClick={restart}>↺ 重來</button>
+        <button style={btn} onClick={() => setHelp(true)}>說明</button>
       </div>
       <div style={{ padding: '10px 20px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
         {has('WEB_SERVER') && (
@@ -599,6 +719,7 @@ function Inner() {
             </span>
           </span>
         )}
+        {has('LOAD_BALANCER') && toggle('負載平衡器', arch.lb, (v) => set({ lb: v }))}
         {has('LOAD_BALANCER') && stepper('台數', arch.servers, () => set({ servers: Math.max(1, arch.servers - 1) }), () => set({ servers: arch.servers + 1 }))}
         {has('CACHE') && toggle('快取', arch.cache, (v) => set({ cache: v }))}
         {has('DATABASE') && toggle('資料庫', arch.db, (v) => set({ db: v }))}
@@ -641,7 +762,8 @@ function Inner() {
       {err && <div style={{ padding: '8px 20px', color: ACCENT, borderBottom: `1px solid ${LINE}` }}>⚠ {err}</div>}
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <div ref={wrapRef} style={{ flex: 1, position: 'relative', margin: 14, border: `1px solid ${LINE}`, borderRadius: 10, background: BG, overflow: 'hidden' }}>
-          <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} fitView fitViewOptions={{ padding: 0.3, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
+          <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange}
+            onConnect={onConnect} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: INK, strokeWidth: 2, strokeDasharray: '4 4' }} fitView fitViewOptions={{ padding: 0.3, maxZoom: 1.8 }} proOptions={{ hideAttribution: true }}>
             <Background color="#e2e2dd" gap={24} size={1.2} />
           </ReactFlow>
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
@@ -650,19 +772,17 @@ function Inner() {
               <div style={{ ...caption, marginBottom: 6 }}>{banner.meteor ? '突發事件' : '事件'} · {(ui?.t ?? 0).toFixed(0)}s</div>
               <div style={{ fontSize: 15, lineHeight: 1.7 }}>{banner.message}</div>
               {banner.rules.map((r) => <div key={r} style={{ marginTop: 6, fontSize: 13 }}><span style={{ color: HI }}>新需求</span>{' '}{r}</div>)}
-              <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
-                {paused ? <span style={{ ...caption, letterSpacing: 0 }}>調整好架構後按「▶ 繼續」</span>
-                  : <button style={btn} onClick={() => setBanner(null)}>知道了</button>}
-              </div>
+              {!paused && <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}><button style={btn} onClick={() => setBanner(null)}>知道了</button></div>}
             </div>
           )}
+          {help && <Help components={levelInfo?.components ?? []} onClose={closeHelp} />}
           {over && (
             <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(246,246,244,0.85)' }}>
               <div style={{ padding: '24px 32px', borderRadius: 10, background: CARD, border: `1px solid ${LINE}`, boxShadow: '0 8px 24px rgba(0,0,0,0.08)', textAlign: 'center', minWidth: 300, maxWidth: 420 }}>
                 <div style={caption}>結果</div>
                 <div style={{ fontSize: 26, fontWeight: 700, margin: '6px 0', color: ui.status === 'won' ? INK : ACCENT }}>{ui.status === 'won' ? '過關' : '失敗'}</div>
                 {ui.status === 'won' && <div style={{ fontSize: 26, letterSpacing: 4, color: HI }}>{'★'.repeat(ui.stars)}<span style={{ color: LINE }}>{'★'.repeat(3 - ui.stars)}</span></div>}
-                <div style={{ margin: '10px 0 16px', color: MUTED, fontSize: 13 }}>{ui.status === 'won' ? `總花費 $${ui.spent.toFixed(1)}` : ui.fail_reason}</div>
+                <div style={{ margin: '10px 0 16px', color: MUTED, fontSize: 13 }}>{ui.status === 'won' ? `總花費 $${ui.spent.toFixed(1)}（≤ $${levelInfo.star_cost}）· 整場滿意度 ${(ui.overall_sat * 100).toFixed(1)}%（≥ ${Math.round(levelInfo.star_sat * 100)}%）` : ui.fail_reason}</div>
                 <button style={primary} onClick={restart}>↺ 再玩一次</button>
               </div>
             </div>
@@ -689,6 +809,26 @@ function Inner() {
               )}
             </div>
           ))}
+          {levelInfo && (() => { // 三顆星各自獨立：過關、省錢、整場滿意度
+            const spent = ui?.spent ?? 0, sat = ui?.overall_sat ?? 1;
+            const stars = [
+              ['過關', ui?.status === 'failed' ? '失敗' : ui?.status === 'won' ? '達成' : '進行中', ui?.status !== 'failed', ui?.status === 'failed'],
+              [`總花費 ≤ $${levelInfo.star_cost}`, `$${spent.toFixed(1)}`, spent <= levelInfo.star_cost, spent > levelInfo.star_cost], // 花掉就回不來，劃掉
+              [`整場滿意度 ≥ ${Math.round(levelInfo.star_sat * 100)}%`, `${(sat * 100).toFixed(1)}%`, sat >= levelInfo.star_sat, false],
+            ];
+            return (
+              <div style={{ marginTop: 18 }}>
+                <b style={{ fontSize: 15 }}>評分</b>
+                {stars.map(([text, now, ok, lost]) => (
+                  <div key={text} style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8, fontSize: 13, color: ok ? INK : MUTED }}>
+                    <span style={{ fontSize: 15, color: ok ? HI : LINE }}>★</span>
+                    <span style={{ flex: 1, textDecoration: lost ? 'line-through' : 'none' }}>{text}</span>
+                    <span style={{ fontFamily: MONO, fontSize: 12, color: ok ? MUTED : ACCENT }}>{now}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

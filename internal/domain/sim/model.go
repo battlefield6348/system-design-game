@@ -57,7 +57,8 @@ type Level struct {
 	Title       string           `json:"title"`
 	DurationSec float64          `json:"duration_sec"`
 	GraceSec    float64          `json:"grace_sec"` // 規則紅燈可容忍秒數
-	StarCost    [2]float64       `json:"star_cost"` // 總花費 ≤ [0] 三星、≤ [1] 二星
+	StarCost    float64          `json:"star_cost"` // 三顆星各自獨立：過關、總花費 ≤ StarCost、整場滿意度 ≥ StarSat
+	StarSat     float64          `json:"star_sat"`
 	Growth      *Growth          `json:"growth,omitempty"`
 	Components  []component.Type `json:"components"` // 可用組件
 	Events      []Event          `json:"events"`
@@ -123,4 +124,5 @@ type TickResult struct {
 	Status       string       `json:"status"` // running | failed | won
 	FailReason   string       `json:"fail_reason,omitempty"`
 	Stars        int          `json:"stars,omitempty"`
+	OverallSat   float64      `json:"overall_sat"` // 整場累計滿意度（0~1）
 }
