@@ -52,8 +52,8 @@ func MustCompleteAt(id, text, profile string, t component.Type) Rule {
 // --- 關卡 ---
 
 var (
-	readPost     = Profile{ID: "read_post", Name: "讀文章", Path: "/posts", Cacheable: true, Color: "#4ea1ff"}
-	writeComment = Profile{ID: "write_comment", Name: "留言", Path: "/comments", Write: true, Color: "#ff9f43"}
+	readPost     = Profile{ID: "read_post", Name: "讀文章", Path: "/posts", Cacheable: true, Color: "#3b7dd8"}
+	writeComment = Profile{ID: "write_comment", Name: "留言", Path: "/comments", Write: true, Color: "#d98a2b"}
 )
 
 // Levels 是所有關卡；每次呼叫回傳新副本（Rule 內含閉包，不可共用狀態）
