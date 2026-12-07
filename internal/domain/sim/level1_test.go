@@ -153,3 +153,37 @@ func TestDatabaseResizeCausesDowntime(t *testing.T) {
 		t.Fatalf("after resize want DB L = 150 qps, got %v", r.Nodes[2].Capacity)
 	}
 }
+
+// LB 有健康檢查：後端停機（換規格）時不再往那台送，恢復後再平分；沒有 LB 就沒有這層保護
+func TestLoadBalancerSkipsDownBackend(t *testing.T) {
+	d := func(size1 string) *design.Design {
+		return &design.Design{
+			Components: []component.Component{
+				comp("u", component.TrafficSource, nil),
+				comp("lb", component.LoadBalancer, nil),
+				comp("s1", component.WebServer, component.Metadata{"size": size1}),
+				comp("s2", component.WebServer, component.Metadata{"size": "M"}),
+			},
+			Connections: []design.Connection{conn("u", "lb", ""), conn("lb", "s1", ""), conn("lb", "s2", "")},
+		}
+	}
+	toS1 := func(r *TickResult) (rps float64) {
+		for _, e := range r.Edges {
+			if e.From == "lb" && e.To == "s1" {
+				rps += e.RPS
+			}
+		}
+		return
+	}
+	s, _ := New(trafficLevel(Traffic{readPost, 10}), d("M"))
+	if r := step(s, 1); !near(toS1(r), 5) {
+		t.Fatalf("healthy: want even split 5 rps to s1, got %v", toS1(r))
+	}
+	s.SetDesign(d("L"))
+	if r := step(s, 1); toS1(r) != 0 || r.Profiles[readPost.ID].DropRPS > 0 {
+		t.Fatalf("s1 down: want 0 rps to s1 and no drops, got %v drop=%v", toS1(r), r.Profiles[readPost.ID].DropRPS)
+	}
+	if r := step(s, ResizeSec); !near(toS1(r), 5) {
+		t.Fatalf("s1 back: want even split again, got %v", toS1(r))
+	}
+}

@@ -367,6 +367,17 @@ func (s *Sim) Tick(dt float64) *TickResult {
 					next = append(next, e)
 				}
 			}
+			if c.Type == component.LoadBalancer { // 健康檢查：停機中的後端先跳過；全倒就照送（反正都會掉）
+				var up []design.Connection
+				for _, e := range next {
+					if !s.down(e.ToID) {
+						up = append(up, e)
+					}
+				}
+				if len(up) > 0 {
+					next = up
+				}
+			}
 			if len(next) == 0 {
 				if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
 					ps.DropRPS += out
@@ -427,6 +438,20 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		}
 	}
 	return res
+}
+
+// down：節點正在停機（資料庫換規格，或伺服器每台都在換規格／部署）
+func (s *Sim) down(id string) bool {
+	if s.downUntil[id] > s.t {
+		return true
+	}
+	ins := s.inst[id]
+	for _, in := range ins {
+		if in.pending == nil || s.t >= in.deployUntil {
+			return false
+		}
+	}
+	return len(ins) > 0
 }
 
 func (ps *ProfileStat) done(t component.Type, rps, lat float64) {
