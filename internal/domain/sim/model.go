@@ -11,7 +11,7 @@ type Profile struct {
 	Path      string `json:"path"`
 	Write     bool   `json:"write"`
 	Cacheable bool   `json:"cacheable"`
-	Color     string `json:"color"` // 前端畫圓點用
+	Method    string `json:"method"` // RESTful 方法；前端依此決定請求球的顏色
 }
 
 // Traffic 是某類請求的流量；事件中出現同 Profile.ID 時 RPS 會疊加
