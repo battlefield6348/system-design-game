@@ -20,6 +20,17 @@ var defaults = map[component.Type]spec{
 
 var genericSpec = spec{50, 50, 100, 0.05}
 
+// sizes 是伺服器機器大小（Properties["size"]）：容量與成本倍率；越大越不划算，且有上限（垂直擴充的天花板）
+var sizes = map[string]struct{ qps, cost float64 }{
+	"S":  {0.25, 0.4},
+	"M":  {1, 1},
+	"L":  {2.5, 3},
+	"XL": {5, 8},
+}
+
+// ResizeSec 是伺服器換規格的停機時間
+const ResizeSec = 8.0
+
 const defaultHitRate = 0.8
 
 // Sim 是一場進行中的關卡
@@ -89,6 +100,21 @@ func (s *Sim) SetDesign(d *design.Design) error {
 			return fmt.Errorf("架構中有循環連線")
 		}
 	}
+	for id, c := range comps {
+		old, ok := s.comps[id]
+		if ok && s.t > 0 && c.Type == component.WebServer && old.Properties["size"] != c.Properties["size"] {
+			_, n := specOf(c)
+			for _, in := range s.instances(id, int(n)) { // 換規格要關機重開；上線前調整不算
+				if in.pending == nil {
+					in.pending = in.code
+					if in.pending == nil {
+						in.pending = Code{}
+					}
+				}
+				in.deployUntil = s.t + ResizeSec
+			}
+		}
+	}
 	for id := range s.inst {
 		if comps[id].Type != component.WebServer {
 			delete(s.inst, id) // 伺服器被移除，機器與版本一起消失
@@ -120,6 +146,9 @@ func specOf(c component.Component) (sp spec, instances float64) {
 	sp.maxQueue = num(c.Properties, "max_queue", sp.maxQueue)
 	if c.OperationalCost > 0 {
 		sp.cost = c.OperationalCost
+	}
+	if sz, ok := sizes[fmt.Sprint(c.Properties["size"])]; ok && c.Type == component.WebServer {
+		sp.maxQPS, sp.cost = sp.maxQPS*sz.qps, sp.cost*sz.cost
 	}
 	return sp, math.Max(1, num(c.Properties, "instances", 1))
 }

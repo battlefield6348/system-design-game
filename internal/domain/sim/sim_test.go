@@ -139,9 +139,9 @@ func TestRuleGraceAndRemoval(t *testing.T) {
 	}
 }
 
-func playLevel1(t *testing.T, d *design.Design) *TickResult {
+func playComments(t *testing.T, d *design.Design) *TickResult {
 	t.Helper()
-	l, _ := LevelByID("blog")
+	l, _ := LevelByID("comments")
 	s, err := New(l, d)
 	if err != nil {
 		t.Fatal(err)
@@ -153,18 +153,18 @@ func playLevel1(t *testing.T, d *design.Design) *TickResult {
 	return r
 }
 
-func TestLevel1NaiveDesignFails(t *testing.T) {
+func TestCommentsNaiveDesignFails(t *testing.T) {
 	// 只有一台伺服器：留言沒寫進資料庫
 	d := &design.Design{
 		Components:  []component.Component{comp("u", component.TrafficSource, nil), comp("s", component.WebServer, nil)},
 		Connections: []design.Connection{conn("u", "s", "")},
 	}
-	if r := playLevel1(t, d); r.Status != "failed" || r.T > 80 {
+	if r := playComments(t, d); r.Status != "failed" || r.T > 80 {
 		t.Fatalf("naive design should fail soon after t=60, got %s at %.0f", r.Status, r.T)
 	}
 }
 
-func TestLevel1NoCacheFailsOnMeteor(t *testing.T) {
+func TestCommentsNoCacheFailsOnMeteor(t *testing.T) {
 	d := &design.Design{
 		Components: []component.Component{
 			comp("u", component.TrafficSource, nil), comp("s", component.WebServer, component.Metadata{"instances": 2}),
@@ -172,13 +172,13 @@ func TestLevel1NoCacheFailsOnMeteor(t *testing.T) {
 		},
 		Connections: []design.Connection{conn("u", "s", ""), conn("s", "db", "")},
 	}
-	r := playLevel1(t, d)
+	r := playComments(t, d)
 	if r.Status != "failed" || r.T < 180 {
 		t.Fatalf("no-cache design should survive until meteor then fail, got %s at %.0f: %s", r.Status, r.T, r.FailReason)
 	}
 }
 
-func TestLevel1GoodDesignWins(t *testing.T) {
+func TestCommentsGoodDesignWins(t *testing.T) {
 	d := &design.Design{
 		Components: []component.Component{
 			comp("u", component.TrafficSource, nil), comp("s", component.WebServer, component.Metadata{"instances": 2}),
@@ -188,14 +188,14 @@ func TestLevel1GoodDesignWins(t *testing.T) {
 			conn("u", "s", ""), conn("s", "c", "read"), conn("s", "db", "write"), conn("c", "db", ""),
 		},
 	}
-	r := playLevel1(t, d)
+	r := playComments(t, d)
 	if r.Status != "won" || r.Stars < 1 {
 		t.Fatalf("good design should win, got %s at %.0f: %s", r.Status, r.T, r.FailReason)
 	}
 	t.Logf("spent $%.2f, stars %d", r.Spent, r.Stars)
 }
 
-func TestLevel1ScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
+func TestCommentsScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
 	mk := func(servers int) *design.Design {
 		return &design.Design{
 			Components: []component.Component{
@@ -207,7 +207,7 @@ func TestLevel1ScaleOnlyForMeteorGetsThreeStars(t *testing.T) {
 			},
 		}
 	}
-	l, _ := LevelByID("blog")
+	l, _ := LevelByID("comments")
 	s, _ := New(l, mk(1))
 	var r *TickResult
 	for r == nil || r.Status == "running" {

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, ReactFlowProvider, Background, Handle, Position, useNodesState, useReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-const LEVEL_ID = 'blog';
+const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? 'blog'; // 關卡規劃見 LEVELS.md
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
@@ -28,6 +28,9 @@ const TIERS = {
   high: { name: '資深工程師', short: '高', price: 10, color: '#d9f7be' },
 };
 const NEXT_TIER = { low: 'mid', mid: 'high' };
+
+// 伺服器機器大小（與 internal/domain/sim/sim.go 的 sizes 同步）：越大越不划算，遊戲開始後換規格要停機
+const SIZES = { S: { qps: 10, cost: 0.02 }, M: { qps: 40, cost: 0.05 }, L: { qps: 100, cost: 0.15 }, XL: { qps: 200, cost: 0.40 } };
 const tierOf = (code, pid) => code?.[pid] ?? 'low';
 const sameCode = (a, b) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].every((k) => tierOf(a, k) === tierOf(b, k));
 
@@ -82,7 +85,7 @@ function CuteNode({ id, data }) {
         )}
         {data.count > 1 && !data.instances?.length && <div style={{ position: 'absolute', right: -10, top: -6, background: '#fff', border: `2px solid ${INK}`, borderRadius: 12, padding: '0 6px', fontSize: 13, color: INK }}>×{data.count}</div>}
       </div>
-      <div style={{ marginTop: 8, display: 'inline-block', padding: '2px 10px', borderRadius: 12, background: '#fff', border: `2px solid ${INK}`, color: INK, fontSize: 13 }}>{p.label}</div>
+      <div style={{ marginTop: 8, display: 'inline-block', padding: '2px 10px', borderRadius: 12, background: '#fff', border: `2px solid ${INK}`, color: INK, fontSize: 13 }}>{p.label}{data.size && ` ${data.size}`}</div>
       {data.instances?.length > 0 && <Machines data={data} />}
       <Handle type="target" position={Position.Left} style={{ ...handle, top: 52 }} />
       <Handle type="source" position={Position.Right} style={{ ...handle, top: 52 }} />
@@ -118,7 +121,7 @@ function Machines({ data }) {
 function buildDesign(a) {
   const comps = [
     { id: 'u', type: 'TRAFFIC_SOURCE' },
-    { id: 's', type: 'WEB_SERVER', properties: { instances: a.servers } },
+    { id: 's', type: 'WEB_SERVER', properties: { instances: a.servers, size: a.size } },
   ];
   const conns = [{ from_id: 'u', to_id: 's' }];
   if (a.cache) comps.push({ id: 'c', type: 'CACHE' });
@@ -130,7 +133,7 @@ function buildDesign(a) {
 }
 
 function Inner() {
-  const [arch, setArch] = useState({ servers: 1, cache: false, db: false, dbs: 1 });
+  const [arch, setArch] = useState({ servers: 1, size: 'S', cache: false, db: false, dbs: 1 });
   const design = useMemo(() => buildDesign(arch), [arch]);
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const edges = useMemo(() => design.connections.map((c) => ({
@@ -176,7 +179,7 @@ function Inner() {
       const count = n.id === 's' ? arch.servers : n.id === 'db' ? arch.dbs : 1;
       return {
         ...n, data: {
-          stat, count, mood: moodOf(stat, n.id === 'u', unhappy),
+          stat, count, size: n.id === 's' ? arch.size : null, mood: moodOf(stat, n.id === 'u', unhappy),
           instances: stat?.instances, latest: ui?.code, profiles: ui?.profile_def ?? [],
           onDeploy: (idx) => setErr(window.goSimDeploy(n.id, JSON.stringify(idx)) ?? ''),
         },
@@ -410,6 +413,7 @@ function Inner() {
   const pill = { padding: '4px 12px', background: '#fff', border: `2px solid ${INK}`, borderRadius: 14 };
   const set = (patch) => setArch((a) => ({ ...a, ...patch }));
   const over = ui && ui.status !== 'running';
+  const has = (type) => levelInfo?.components.includes(type); // 只顯示本關開放的組件
   const stepper = (label, value, onDec, onInc) => (
     <span style={{ ...pill, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
       {label} ×{value}
@@ -430,9 +434,15 @@ function Inner() {
         {[1, 2, 4].map((s) => <button key={s} style={{ ...btn, background: speed === s ? '#ffd666' : '#fff' }} onClick={() => setSpeed(s)}>{s}×</button>)}
         <button style={btn} onClick={restart}>↺ 重來</button>
         <span style={{ width: 2, alignSelf: 'stretch', background: INK, opacity: 0.3 }} />
-        {stepper('🖥️ 伺服器', arch.servers, () => set({ servers: Math.max(1, arch.servers - 1) }), () => set({ servers: arch.servers + 1 }))}
-        {toggle('⚡ 快取', arch.cache, (v) => set({ cache: v }))}
-        {toggle('🗄️ 資料庫', arch.db, (v) => set({ db: v }))}
+        {has('WEB_SERVER') && Object.entries(SIZES).map(([k, v]) => (
+          <button key={k} style={{ ...btn, background: arch.size === k ? '#ffd666' : '#fff' }} disabled={over}
+            title={`每秒 ${v.qps} 個請求，$${v.cost.toFixed(2)}/秒；遊戲開始後換規格要停機`} onClick={() => set({ size: k })}>
+            🖥️ {k} <small>{v.qps}/秒 ${v.cost.toFixed(2)}</small>
+          </button>
+        ))}
+        {has('LOAD_BALANCER') && stepper('🖥️ 台數', arch.servers, () => set({ servers: Math.max(1, arch.servers - 1) }), () => set({ servers: arch.servers + 1 }))}
+        {has('CACHE') && toggle('⚡ 快取', arch.cache, (v) => set({ cache: v }))}
+        {has('DATABASE') && toggle('🗄️ 資料庫', arch.db, (v) => set({ db: v }))}
         {arch.db && stepper('🗄️', arch.dbs, () => set({ dbs: Math.max(1, arch.dbs - 1) }), () => set({ dbs: arch.dbs + 1 }))}
         <span style={{ width: 2, alignSelf: 'stretch', background: INK, opacity: 0.3 }} />
         {(ui?.profile_def ?? []).map((p) => { // 花錢請工程師升級某類請求的程式碼；買了要部署到伺服器才生效
