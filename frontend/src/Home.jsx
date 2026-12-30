@@ -1,6 +1,9 @@
 // 首頁：關卡（依章節學）與經典題（元件全開、事件隨機）兩區。規格見 DESIGN_MODES.md。
 import { useEffect, useState } from 'react';
 import { loadLevels, bestStars } from './game';
+import { Glyph, Garden } from './Glyph';
+import { NODE_W, CY, geo } from './theme';
+import './game.css';
 import './Home.css';
 
 const SECTIONS = [
@@ -14,7 +17,9 @@ export default function Home() {
   useEffect(() => { loadLevels().then(setLevels, (e) => setErr(`WASM 載入失敗：${e}`)); }, []);
   const best = bestStars();
   return (
-    <main className="home">
+    <div className="home">
+      <Garden />
+      <main>
       <h1>系統設計遊戲</h1>
       {err && <p role="alert" className="home-err">⚠ {err}</p>}
       {!levels && !err && <p className="home-muted">載入中…</p>}
@@ -27,6 +32,7 @@ export default function Home() {
               const stars = best[l.id] ?? 0;
               return (
                 <a key={l.id} href={`?level=${l.id}`}>
+                  <span className="home-icons">{l.components.filter((t) => t !== 'TRAFFIC_SOURCE').map((t) => { const g = geo(t, 'M'); return <svg key={t} width="40" height="40" viewBox={`${NODE_W / 2 - g.w / 2 - 6} ${CY - g.h / 2 - 6} ${g.w + 12} ${g.h + 16}`} aria-hidden="true"><Glyph type={t} g={g} size="M" flat /></svg>; })}</span>
                   <b>{l.title}</b>
                   <span>{l.summary}</span>
                   <span className="home-meta">
@@ -39,6 +45,7 @@ export default function Home() {
           </div>
         </section>
       ))}
-    </main>
+      </main>
+    </div>
   );
 }
