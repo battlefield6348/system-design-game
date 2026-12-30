@@ -31,6 +31,9 @@ var sizes = map[string]struct{ qps, cost float64 }{
 // ResizeSec 是伺服器換規格的停機時間
 const ResizeSec = 8.0
 
+// BootSec 是開場後新增的伺服器、資料庫要多久才能服務；避免用「刪掉重放」繞過停機與當機
+const BootSec = 8.0
+
 // sizedQPS：可選大小的組件在 M 規格時的容量（資料庫選了大小就不再用預設容量）
 var sizedQPS = map[component.Type]float64{component.WebServer: 40, component.Database: 60}
 
@@ -66,7 +69,9 @@ type Sim struct {
 	traffic     []Traffic
 	rules       []Rule
 	redSince    map[string]float64
-	downUntil   map[string]float64 // 非伺服器組件（資料庫）換規格的停機結束時間
+	downUntil   map[string]float64 // 整個節點的停機結束時間（資料庫換規格、伺服器與資料庫開機）
+	faults      map[string]activeFault
+	inRPS       map[string]float64 // 上個 tick 各節點的流量（挑故障目標用）
 	ramps       []ramp
 	happySum    float64 // 整場累計：滿意請求數、送出請求數（第三顆星用）
 	offeredSum  float64
@@ -81,7 +86,7 @@ type Sim struct {
 
 // New 建立一場關卡
 func New(level *Level, d *design.Design) (*Sim, error) {
-	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, downUntil: map[string]float64{}, status: "running"}
+	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, downUntil: map[string]float64{}, faults: map[string]activeFault{}, status: "running"}
 	return s, s.SetDesign(d)
 }
 
@@ -124,6 +129,9 @@ func (s *Sim) SetDesign(d *design.Design) error {
 	}
 	for id, c := range comps {
 		old, ok := s.comps[id]
+		if !ok && s.t > 0 && (c.Type == component.WebServer || c.Type == component.Database) {
+			s.downUntil[id] = s.t + BootSec
+		}
 		if ok && s.t > 0 && c.Type != component.WebServer && old.Properties["size"] != c.Properties["size"] {
 			s.downUntil[id] = s.t + ResizeSec // 資料庫換規格同樣要停機
 		}
@@ -280,6 +288,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 	}
 
 	// 3. 依拓撲順序處理每個節點
+	inRPS := map[string]float64{}
 	for _, id := range s.order {
 		c := s.comps[id]
 		bs := in[id]
@@ -287,6 +296,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		for _, b := range bs {
 			total += b.rps
 		}
+		inRPS[id] = total
 
 		// 各請求類型占比：本 tick 有流量用本 tick 的，否則沿用上次（積壓仍在消化）
 		share := map[string]float64{}
@@ -313,8 +323,20 @@ func (s *Sim) Tick(dt float64) *TickResult {
 				for pid := range share {
 					nodeLat[pid] = sp.baseLat
 				}
-				if left := s.downUntil[id] - s.t; left > 0 {
-					capacity, stat.DownLeft = 0, left
+			}
+			if left := s.downUntil[id] - s.t; left > 0 {
+				capacity, stat.DownLeft = 0, left
+			}
+			if f := s.faultOf(id); f.kind != "" {
+				stat.Fault, stat.FaultLeft = f.kind, f.till-s.t
+				switch f.kind {
+				case FaultCrash:
+					capacity = 0
+				case FaultSlowDB:
+					capacity *= slowDBCapacity
+					for pid := range nodeLat {
+						nodeLat[pid] *= slowDBLatency
+					}
 				}
 			}
 			offered := total*dt + s.backlog[id]
@@ -339,15 +361,15 @@ func (s *Sim) Tick(dt float64) *TickResult {
 				stat.LatencyMS += sp.baseLat
 			}
 		}
-		res.Nodes = append(res.Nodes, stat)
 
+		dropRPS := stat.DropRPS
 		for pid, frac := range share {
 			p, ok := profiles[pid]
 			if !ok {
 				continue
 			}
 			ps := res.Profiles[pid]
-			ps.DropRPS += stat.DropRPS * frac
+			ps.DropRPS += dropRPS * frac
 			out := passRPS * frac
 			if out <= 0 {
 				continue
@@ -357,7 +379,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 				lat += b.latSum / b.rps
 			}
 			if c.Type == component.Cache && p.Cacheable && !p.Write {
-				hit := out * num(c.Properties, "hit_rate", defaultHitRate)
+				hit := out * s.hitRate(c)
 				ps.done(c.Type, hit, lat)
 				out -= hit
 			}
@@ -381,6 +403,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if len(next) == 0 {
 				if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
 					ps.DropRPS += out
+				} else if c.Type == component.Cache && p.Cacheable && !p.Write { // 未命中又沒有下游可查 = 找不到資料
+					ps.DropRPS += out
+					stat.DropRPS += out
 				} else {
 					ps.done(c.Type, out, lat)
 				}
@@ -392,7 +417,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 				res.Edges = append(res.Edges, EdgeFlow{From: id, To: e.ToID, Profile: pid, RPS: r})
 			}
 		}
+		res.Nodes = append(res.Nodes, stat)
 	}
+	s.inRPS = inRPS
 
 	for _, ps := range res.Profiles {
 		if ps.DoneRPS > 0 {
@@ -440,9 +467,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 	return res
 }
 
-// down：節點正在停機（資料庫換規格，或伺服器每台都在換規格／部署）
+// down：節點正在停機（當機、開機、換規格，或伺服器每台都在部署）
 func (s *Sim) down(id string) bool {
-	if s.downUntil[id] > s.t {
+	if s.downUntil[id] > s.t || s.faultOf(id).kind == FaultCrash {
 		return true
 	}
 	ins := s.inst[id]
@@ -519,6 +546,9 @@ func (s *Sim) apply(ev Event) {
 	}
 	if ev.Meteor != nil {
 		s.meteorMul, s.meteorUntil = ev.Meteor.Multiplier, s.t+ev.Meteor.DurationSec
+	}
+	if ev.Fault != nil {
+		s.startFault(*ev.Fault)
 	}
 }
 

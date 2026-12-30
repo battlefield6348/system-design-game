@@ -1,9 +1,10 @@
-// v2 遊戲畫面（預設首頁，舊畫面用 ?legacy）：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。規格見 DESIGN_V2.md。
+// v2 遊戲畫面（?level=<id>；首頁見 Home.jsx，舊畫面用 ?legacy）：Go 引擎 (goSim*) 計算流量，每顆圓點 = 一次請求。規格見 DESIGN_V2.md。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, ReactFlowProvider, Background, EdgeLabelRenderer, Handle, Position, useInternalNode, useNodesState, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { loadLevels, saveStars } from './game';
 
-const LEVEL_ID = new URLSearchParams(location.search).get('level') ?? '1'; // 關卡規劃見 LEVELS.md
+const LEVEL_ID = new URLSearchParams(location.search).get('level'); // 關卡規劃見 LEVELS.md
 const MAX_DOTS = 20000; // 超過才合併成「1 點 = N 請求」
 const HOP_SEC = 0.25; // 圓點在線上移動的模擬秒數（純視覺）
 const RETURN_HOP_SEC = 0.15;
@@ -171,17 +172,19 @@ const PARTS = [
   { type: 'CACHE', prefix: 'c', name: '快取', price: 0.03 },
   { type: 'DATABASE', prefix: 'db', name: '資料庫', price: 0.032 },
 ];
+// 資料庫只能放一台：副本與分片在第 4 章開放
+const isFull = (type, placed) => type === 'DATABASE' && placed.some((x) => x.type === type);
 function Tray({ parts, placed, onAdd }) {
   return (
     <div style={{ position: 'absolute', left: 16, top: 16, display: 'flex', flexDirection: 'column', gap: 10, zIndex: 5 }}>
       <span style={{ fontSize: 11, color: MUTED, letterSpacing: 1 }}>元件</span>
       {parts.map((pt) => {
-        const g = geo(pt.type, 'M'), n = placed.filter((x) => x.type === pt.type).length;
+        const g = geo(pt.type, 'M'), n = placed.filter((x) => x.type === pt.type).length, full = isFull(pt.type, placed);
         return (
-          <button key={pt.type} className="part-card" draggable onClick={() => onAdd(pt)}
+          <button key={pt.type} className="part-card" draggable={!full} disabled={full} onClick={() => onAdd(pt)}
             onDragStart={(e) => { e.dataTransfer.setData('application/sdg-part', pt.type); e.dataTransfer.effectAllowed = 'copy'; }}
-            title="拖進畫布放置，或點一下放到預設位置；可以放很多台"
-            style={{ position: 'relative', width: 96, padding: '10px 6px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, background: CARD, border: `1px solid ${INK}`, borderRadius: 10, boxShadow: '0 3px 0 rgba(0,0,0,0.12)', cursor: 'grab', fontFamily: FONT, color: INK }}>
+            title={full ? '只能放一台資料庫' : '拖進畫布放置，或點一下放到預設位置'}
+            style={{ position: 'relative', width: 96, padding: '10px 6px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, background: CARD, border: `1px solid ${INK}`, borderRadius: 10, boxShadow: '0 3px 0 rgba(0,0,0,0.12)', cursor: full ? 'default' : 'grab', opacity: full ? 0.5 : 1, fontFamily: FONT, color: INK }}>
             {n > 0 && <span style={{ position: 'absolute', top: -7, right: -7, minWidth: 20, height: 20, borderRadius: 10, background: INK, color: BG, fontFamily: MONO, fontSize: 11, fontWeight: 700, display: 'grid', placeItems: 'center' }}>{n}</span>}
             <svg width="56" height="44" viewBox={`${NODE_W / 2 - g.w / 2 - 3} ${g.seat - 3} ${g.w + 6} ${g.h + 6}`}>
               <Glyph type={pt.type} g={g} led={CARD} />
@@ -195,13 +198,14 @@ function Tray({ parts, placed, onAdd }) {
   );
 }
 
+const FAULT_LABEL = { crash: '當機', slow_db: '變慢', cache_flush: '快取回填中' };
 function GlyphNode({ id, data, selected }) {
   const s = data.stat;
   const load = loadOf(s);
   const g = geo(data.type, data.size);
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => updateNodeInternals(id), [id, g.cy, g.hw, updateNodeInternals]); // 換規格後接點位置變了，要請 React Flow 重新量測
-  const down = (data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0)) || data.stat?.down_left > 0;
+  const down = (data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0)) || s?.down_left > 0 || s?.fault === 'crash';
   // 拉管線：直接從機器圖形拖到別的元件身上放開（整個圖形就是出口）；移動元件改拖下方標籤
   const out = { left: NODE_W / 2, top: (g.seat + g.bottom) / 2, right: 'auto', transform: 'translate(-50%, -50%)', width: g.w + 12, height: g.h + 12, minWidth: 0, minHeight: 0, borderRadius: 8, background: 'transparent', border: 'none' };
   const into = { left: NODE_W / 2, top: g.cy, right: 'auto', transform: 'translate(-50%, -50%)', width: 1, height: 1, minWidth: 0, minHeight: 0, opacity: 0 };
@@ -217,8 +221,9 @@ function GlyphNode({ id, data, selected }) {
       <span style={{ fontFamily: MONO, fontSize: 9, fontWeight: 700, letterSpacing: 1.5, color: '#fff', background: (TYPE_COLOR[data.type] ?? TYPE_COLOR.TRAFFIC_SOURCE).tag, padding: '1px 7px', borderRadius: 3, marginTop: 6 }}>{TYPE_TAG[data.type] ?? data.type}</span>
       <span style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>{data.label}{data.size && <span style={{ color: MUTED, fontWeight: 400 }}> · {data.size}</span>}</span>
       <span style={{ fontFamily: MONO, fontSize: 11, marginTop: 2, color: down ? MUTED : s?.drop_rps > 0.01 ? ACCENT : MUTED }}>
-        {down ? '重啟中…' : id === 'u' ? `${(s?.in_rps ?? 0).toFixed(1)} req/s` : s ? `${Math.round(load * 100)}% · ${s.latency_ms.toFixed(0)}ms` : '—'}
+        {down ? (s?.fault === 'crash' ? '停止服務' : s?.down_left > 0 ? `重啟中 ${Math.ceil(s.down_left)}s` : '重啟中…') : id === 'u' ? `${(s?.in_rps ?? 0).toFixed(1)} req/s` : s ? `${Math.round(load * 100)}% · ${s.latency_ms.toFixed(0)}ms` : '—'}
       </span>
+      {s?.fault && <span style={{ marginTop: 3, padding: '1px 8px', borderRadius: 9, background: ACCENT, color: '#fff', fontSize: 11, fontWeight: 700 }}>{FAULT_LABEL[s.fault]} {Math.ceil(s.fault_left)}s</span>}
       {jam && <span style={{ marginTop: 3, padding: '1px 8px', borderRadius: 9, background: jam.color, color: '#fff', fontSize: 11, fontWeight: 700 }}>{jam.label}</span>}
       </div>
       {id !== 'u' && <span style={{ width: 64, height: 6, marginTop: 4, border: `1px solid ${LINE}`, borderRadius: 3, overflow: 'hidden', background: CARD }}>
@@ -355,8 +360,8 @@ function Machines({ data }) {
 // 教學：各功能的用途（只在這裡說明，關卡進行中只描述情境與需求）
 const COMPONENT_HELP = {
   WEB_SERVER: ['伺服器', '處理請求。容量由機器規格與台數決定，超過容量的請求會排隊，排滿就被丟棄。'],
-  LOAD_BALANCER: ['負載平衡器', '把進來的流量分給後面的多台伺服器。'],
-  CACHE: ['快取', '存放常被讀取的資料，命中的讀取直接回應，不必往後送。'],
+  LOAD_BALANCER: ['負載平衡器', '把進來的流量平均分給後面的多台伺服器，並跳過當機、開機或重啟中的機器。'],
+  CACHE: ['快取', '存放常被讀取的資料，命中的讀取直接回應，不必往後送。沒命中的要往後查，所以後面一定要接資料來源。'],
   DATABASE: ['資料庫', '永久保存資料，寫入的請求要送到這裡才算完成。'],
 };
 function Help({ components, onClose }) {
@@ -373,10 +378,11 @@ function Help({ components, onClose }) {
         {row('評分', '三顆星各自獨立：過關、總花費不超過門檻、整場滿意度達標。滿意度是準時完成的請求占全部請求的比例，被丟棄或太慢都算不滿意。門檻寫在右側「評分」。')}
         {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）。變淡彈開的球是被丟棄的請求。')}
         {row('入口', '所有請求從畫面上方落進入口，再沿管線送進系統。')}
-        {row('元件', '從畫布左側的元件托盤把卡片拖進畫布放置，或點一下放到預設位置，同一種可以放很多台。點一下畫布上的元件可以換規格或移除（也可以按 Backspace）。')}
+        {row('元件', '從畫布左側的元件托盤把卡片拖進畫布放置，或點一下放到預設位置，除了資料庫只能放一台，其他都可以放很多台。點一下畫布上的元件可以換規格或移除（也可以按 Backspace）。')}
         {row('管線', '按住元件圖形拖到另一個元件放開即可建立。入口、快取只有一個出口，伺服器每種目的地各一條，只有負載平衡器能一對多；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。滑到管線上會出現標籤，決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
         {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
-        {row('機器規格', '伺服器和資料庫各自選 S／M／L／XL，決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，那台機器要停機重啟。')}
+        {row('機器規格', '伺服器和資料庫各自選 S／M／L／XL，決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，那台機器要停機重啟；新增的伺服器和資料庫也要 8 秒開機。')}
+        {row('突發事件', '流量暴增、伺服器當機、資料庫變慢、快取清空。受影響的元件下方會顯示紅色標籤與剩餘秒數，時間到自動恢復。有些事件沒有預告，平常就要留備援。')}
         {row('重寫程式碼', '花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
         {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
         {row('預告', '重大事件發生前，左下角會出現預告並倒數；事件帶來的流量會在幾十秒內慢慢爬升。遊戲不會自己暫停。')}
@@ -419,6 +425,7 @@ function Inner() {
   const design = useMemo(() => buildDesign(parts, conns), [parts, conns]);
   const seq = useRef(0);
   const addPart = (pt, at) => {
+    if (isFull(pt.type, parts)) return;
     const id = `${pt.prefix}${++seq.current}`;
     if (at) dropAt.current[id] = at;
     setParts((ps) => {
@@ -529,12 +536,10 @@ function Inner() {
     });
   }, [nodes, ui, parts]);
 
-  // 載入 WASM（與 App.jsx 相同方式）
+  // 載入引擎與關卡
   useEffect(() => {
-    const go = new window.Go();
-    WebAssembly.instantiateStreaming(fetch('main.wasm'), go.importObject).then((r) => {
-      go.run(r.instance);
-      const all = JSON.parse(window.goListLevels()), lv = all.find((l) => l.id === LEVEL_ID);
+    loadLevels().then((all) => {
+      const lv = all.find((l) => l.id === LEVEL_ID);
       if (!lv) { setErr(`找不到關卡 ${LEVEL_ID}`); return; }
       setLevels(all);
       setLevelInfo(lv);
@@ -554,7 +559,7 @@ function Inner() {
     if (!ready) return;
     if (resume.current) resume.current = false; // 引擎已經在 restoreCheckpoint 回到存檔點
     else {
-      const startErr = window.goSimStart(LEVEL_ID, JSON.stringify(designRef.current));
+      const startErr = window.goSimStart(LEVEL_ID, JSON.stringify(designRef.current), Math.floor(Math.random() * 2 ** 31)); // 種子：經典題每場事件不同
       if (startErr) { setErr(startErr); return; }
     }
     const canvas = canvasRef.current;
@@ -723,13 +728,13 @@ function Inner() {
         res = JSON.parse(window.goSimTick(dt));
         if (res.error) { setErr(res.error); return; }
         for (const ev of res.fired ?? []) {
-          setBanner({ message: ev.message, rules: (ev.add ?? []).map((r) => r.text), meteor: !!ev.meteor, at: performance.now() });
+          setBanner({ message: ev.message, rules: (ev.add ?? []).map((r) => r.text), meteor: !!(ev.meteor || ev.fault), at: performance.now() });
         }
         if (res.checkpoint) {
           saved.current = { title: res.checkpoint, ...live.current, seq: seq.current };
           if (res.t > 0) setToast(`已存檔：${res.checkpoint}`);
         }
-        if (res.status !== 'running') { over = true; setUi(res); }
+        if (res.status !== 'running') { over = true; if (res.status === 'won') saveStars(LEVEL_ID, res.stars); setUi(res); }
       }
 
       if (dt > 0) {
@@ -875,12 +880,15 @@ function Inner() {
     const f = screenToFlowPosition({ x: e.clientX, y: e.clientY });
     addPart(pt, { x: f.x - NODE_W / 2, y: f.y - BASE_Y + 30 }); // 游標對準圖形中央
   };
-  const next = levels[levels.findIndex((l) => l.id === LEVEL_ID) + 1];
+  const campaign = levels.filter((l) => l.mode === 'campaign'), at = campaign.findIndex((l) => l.id === LEVEL_ID);
+  const next = at >= 0 ? campaign[at + 1] : undefined; // 經典題沒有下一關
+  const leaveGame = (e) => { if (!over && (ui?.t ?? 0) > 0 && !window.confirm('離開後這一場的進度不會保留，要回首頁嗎？')) e.preventDefault(); };
   const okCount = (ui?.rules ?? []).filter((r) => r.ok).length;
 
   return (
     <div style={{ height: '100vh', width: '100vw', display: 'flex', flexDirection: 'column', background: BG, color: INK, fontFamily: FONT, fontSize: 14 }}>
       <div style={{ padding: '14px 20px 10px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
+        <a href="./" onClick={leaveGame} style={{ ...btn, textDecoration: 'none' }}>← 首頁</a>
         <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5 }}>{levelInfo?.title ?? '載入中…'}</span>
         {cps.length > 0 && <span style={{ fontSize: 14, color: INK }}>{cps[stageIdx].title}<span style={{ color: MUTED }}> · {stageIdx + 1}/{cps.length}</span></span>}
         {levelInfo && (
@@ -896,7 +904,7 @@ function Inner() {
         <span style={{ display: 'inline-flex', marginLeft: 1 }}>
           {[1, 2, 4].map((v) => <button key={v} style={{ ...seg(speed === v), fontFamily: MONO }} onClick={() => setSpeed(v)}>{v}×</button>)}
         </span>
-        <button style={btn} onClick={restart} title="整章從頭開始">↺ 重來</button>
+        <button style={btn} onClick={restart} title="從頭開始">↺ 重來</button>
         <button style={btn} onClick={() => setHelp(true)}>說明</button>
       </div>
       <div style={{ padding: '10px 20px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderBottom: `1px solid ${LINE}` }}>
@@ -977,6 +985,7 @@ function Inner() {
                   {ui.status === 'failed' && saved.current && <button style={primary} onClick={restoreCheckpoint}>↩ 回到存檔點：{saved.current.title}</button>}
                   <button style={(ui.status === 'won' && next) || (ui.status === 'failed' && saved.current) ? btn : primary} onClick={restart}>↺ {cps.length ? '整章重來' : '再玩一次'}</button>
                   {ui.status === 'won' && next && <a href={`?level=${next.id}`} style={{ ...primary, textDecoration: 'none' }}>下一關：{next.title} →</a>}
+                  {ui.status === 'won' && !next && <a href="./" style={{ ...btn, textDecoration: 'none' }}>回首頁</a>}
                 </div>
               </div>
             </div>

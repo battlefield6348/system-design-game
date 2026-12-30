@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"strings"
 	"system-design-game/internal/domain/component"
 )
 
@@ -37,15 +38,21 @@ func MaxCost(id, text string, perSec float64) Rule {
 	}}
 }
 
-// MustCompleteAt：某類請求必須在指定類型組件完成（例如寫入必須落地到資料庫）
-func MustCompleteAt(id, text, profile string, t component.Type) Rule {
+// MustCompleteAt：某類請求必須在指定類型（任一種）組件完成（例如寫入必須落地到資料庫）
+func MustCompleteAt(id, text, profile string, types ...component.Type) Rule {
 	return Rule{ID: id, Text: text, Check: func(r *TickResult) (bool, string) {
 		ps := r.Profiles[profile]
 		if ps == nil || ps.DoneRPS == 0 {
 			return true, "尚無流量"
 		}
-		frac := ps.DoneAt[t] / ps.DoneRPS * 100
-		return frac >= 99.9, fmt.Sprintf("%.0f%% 在 %s 完成", frac, t)
+		var done float64
+		var names []string
+		for _, t := range types {
+			done += ps.DoneAt[t]
+			names = append(names, string(t))
+		}
+		frac := done / ps.DoneRPS * 100
+		return frac >= 99.9, fmt.Sprintf("%.0f%% 在 %s 完成", frac, strings.Join(names, " 或 "))
 	}}
 }
 
@@ -58,7 +65,7 @@ var (
 
 // Levels 是所有關卡；每次呼叫回傳新副本（Rule 內含閉包，不可共用狀態）
 func Levels() []*Level {
-	return []*Level{chapter1(), levelComments()}
+	return []*Level{chapter1(), chapter2(), tinyURL(), levelComments()}
 }
 
 // LevelByID 依 ID 取得關卡

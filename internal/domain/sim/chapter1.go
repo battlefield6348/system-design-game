@@ -10,7 +10,7 @@ func reads(rps float64) []Traffic { return []Traffic{{Profile: readPost, RPS: rp
 
 func chapter1() *Level {
 	return &Level{
-		ID: "1", Title: "第 1 章：個人部落格", DurationSec: 1200, GraceSec: 15,
+		ID: "1", Mode: Campaign, Title: "第 1 章：個人部落格", Summary: "一台伺服器加一台資料庫。學會拉管線、找瓶頸、換規格。", DurationSec: 1200, GraceSec: 15,
 		StarCost: 345, StarSat: 0.92, // 跟著流量提早升降 ≈ $338 / 93.7%；反應太慢掉滿意度；升了不降或全程 XL 太貴
 		// 長章節：口碑成長要慢，不然 20 分鐘下來流量會滾太大
 		Growth:     &Growth{PerHappy: 0.0002, PerUnhappy: 0.005, SlowMS: 500},

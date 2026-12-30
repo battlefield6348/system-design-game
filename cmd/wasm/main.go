@@ -126,14 +126,14 @@ func parseDesign(args []js.Value, i int) (*design.Design, error) {
 	return &d, nil
 }
 
-// goSimStart(levelID, designJSON) → 錯誤訊息或 null
+// goSimStart(levelID, designJSON, seed) → 錯誤訊息或 null
 func simStart(this js.Value, args []js.Value) interface{} {
-	if len(args) < 1 {
-		return "需要關卡 ID"
+	if len(args) < 3 {
+		return "需要關卡 ID、Design JSON 與隨機種子"
 	}
 	d, err := parseDesign(args, 1)
 	if err == nil {
-		err = simUC.Start(args[0].String(), d)
+		err = simUC.Start(args[0].String(), d, int64(args[2].Float()))
 	}
 	if err != nil {
 		return err.Error()

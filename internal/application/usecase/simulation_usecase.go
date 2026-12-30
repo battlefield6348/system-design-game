@@ -16,12 +16,13 @@ func NewSimulationUseCase() *SimulationUseCase { return &SimulationUseCase{} }
 // ListLevels 列出所有關卡
 func (uc *SimulationUseCase) ListLevels() []*sim.Level { return sim.Levels() }
 
-// Start 以指定架構開始關卡
-func (uc *SimulationUseCase) Start(levelID string, d *design.Design) error {
+// Start 以指定架構開始關卡；seed 決定這一場的隨機事件
+func (uc *SimulationUseCase) Start(levelID string, d *design.Design, seed int64) error {
 	l, err := sim.LevelByID(levelID)
 	if err != nil {
 		return err
 	}
+	l.Randomize(seed)
 	s, err := sim.New(l, d)
 	if err != nil {
 		return err

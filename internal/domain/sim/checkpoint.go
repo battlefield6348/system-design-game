@@ -12,7 +12,7 @@ type Checkpoint struct {
 	Title string  `json:"title"` // 這一段情境的名稱
 }
 
-// snapshot 深拷貝會被就地修改的狀態；design、comps、out、order、Code 只會整個換掉，可以共用
+// snapshot 深拷貝會被就地修改的狀態；design、comps、out、order、inRPS、Code 只會整個換掉，可以共用
 func (s *Sim) snapshot() *Sim {
 	c := *s
 	c.saved = nil
@@ -32,6 +32,7 @@ func (s *Sim) snapshot() *Sim {
 	c.rules = slices.Clone(s.rules)
 	c.redSince = maps.Clone(s.redSince)
 	c.downUntil = maps.Clone(s.downUntil)
+	c.faults = maps.Clone(s.faults)
 	c.ramps = slices.Clone(s.ramps)
 	return &c
 }

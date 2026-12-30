@@ -2,7 +2,10 @@
 // 並依關卡時間軸疊加規則。規格見 DESIGN_V2.md。
 package sim
 
-import "system-design-game/internal/domain/component"
+import (
+	"math/rand"
+	"system-design-game/internal/domain/component"
+)
 
 // Profile 是一種請求，帶語意讓組件能依內容決定行為
 type Profile struct {
@@ -48,23 +51,35 @@ type Event struct {
 	Remove  []string  `json:"remove,omitempty"`
 	Traffic []Traffic `json:"traffic,omitempty"`
 	Meteor  *Meteor   `json:"meteor,omitempty"`
+	Fault   *Fault    `json:"fault,omitempty"`
 	// Forecast 在事件前 LeadSec 秒（預設 ForecastSec）出現在預告欄並倒數，讓玩家有時間反應；遊戲不會自動暫停
 	Forecast string  `json:"forecast,omitempty"`
 	LeadSec  float64 `json:"lead_sec,omitempty"`
 }
 
+// Mode 決定關卡出現在首頁的哪一區；空白 = 不列在首頁
+type Mode string
+
+const (
+	Campaign Mode = "campaign" // 關卡：一章教一種新元件
+	Classic  Mode = "classic"  // 經典題：元件全開、事件隨機
+)
+
 // Level 是一個關卡
 type Level struct {
-	ID          string           `json:"id"`
-	Title       string           `json:"title"`
-	DurationSec float64          `json:"duration_sec"`
-	GraceSec    float64          `json:"grace_sec"` // 規則紅燈可容忍秒數
-	StarCost    float64          `json:"star_cost"` // 三顆星各自獨立：過關、總花費 ≤ StarCost、整場滿意度 ≥ StarSat
-	StarSat     float64          `json:"star_sat"`
-	Growth      *Growth          `json:"growth,omitempty"`
-	Components  []component.Type `json:"components"` // 可用組件
-	Events      []Event          `json:"events"`
-	Checkpoints []Checkpoint     `json:"checkpoints,omitempty"` // 連續章節的存檔點
+	ID          string                   `json:"id"`
+	Mode        Mode                     `json:"mode"`
+	Title       string                   `json:"title"`
+	Summary     string                   `json:"summary"` // 首頁卡片的介紹
+	DurationSec float64                  `json:"duration_sec"`
+	GraceSec    float64                  `json:"grace_sec"` // 規則紅燈可容忍秒數
+	StarCost    float64                  `json:"star_cost"` // 三顆星各自獨立：過關、總花費 ≤ StarCost、整場滿意度 ≥ StarSat
+	StarSat     float64                  `json:"star_sat"`
+	Growth      *Growth                  `json:"growth,omitempty"`
+	Components  []component.Type         `json:"components"` // 可用組件
+	Events      []Event                  `json:"events"`
+	Checkpoints []Checkpoint             `json:"checkpoints,omitempty"` // 連續章節的存檔點
+	random      func(*rand.Rand) []Event // 每場隨機排定的事件，由 Randomize 展開
 }
 
 // EdgeFlow 是一條線上某類請求的流量（前端依此生成圓點）
@@ -86,7 +101,9 @@ type NodeStat struct {
 	DropRPS   float64        `json:"drop_rps"`
 	LatencyMS float64        `json:"latency_ms"`
 	Instances []InstanceStat `json:"instances,omitempty"` // 僅伺服器：每台跑的版本與部署狀態
-	DownLeft  float64        `json:"down_left,omitempty"` // 非伺服器組件換規格的剩餘停機秒數
+	DownLeft  float64        `json:"down_left,omitempty"` // 整個節點開機或換規格的剩餘停機秒數（伺服器換規格看 Instances）
+	Fault     FaultKind      `json:"fault,omitempty"`     // 正在發生的故障
+	FaultLeft float64        `json:"fault_left,omitempty"`
 }
 
 // ProfileStat 是某類請求本 tick 的端到端統計

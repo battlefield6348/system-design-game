@@ -3,9 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 import DotsPrototype from './DotsPrototype.jsx'
+import Home from './Home.jsx'
+
+const query = new URLSearchParams(location.search)
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {new URLSearchParams(location.search).has('legacy') ? <App /> : <DotsPrototype />}
+    {query.has('legacy') ? <App /> : query.has('level') ? <DotsPrototype /> : <Home />}
   </StrictMode>,
 )
