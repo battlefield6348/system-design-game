@@ -47,6 +47,17 @@ function Icon({ type, size }) {
       </g>
     );
   }
+  if (type === 'MESSAGE_QUEUE') return <g>{[-32, -11, 10].map((x) => <rect key={x} x={cx + x - 6} y={CY - 10} width="16" height="20" rx="5" fill="#fff" opacity="0.9" />)}<path d={`M${cx + 27},${CY - 9} l10,9 l-10,9`} {...line} /></g>; // 排成一列等著被拿走
+  if (type === 'WORKER') { // 齒輪；下方亮點數 = 規格大小
+    const n = unitsOf(size);
+    return (
+      <g>
+        {[0, 45, 90, 135].map((a) => <rect key={a} x={cx - 4} y={CY - 22} width="8" height="32" rx="3" fill="#fff" transform={`rotate(${a} ${cx} ${CY - 6})`} />)}
+        <circle cx={cx} cy={CY - 6} r="11.5" fill="#fff" /><circle cx={cx} cy={CY - 6} r="5" fill={TYPE_COLOR[type].side} />
+        {Array.from({ length: n }, (_, i) => <circle key={i} cx={cx + (i - (n - 1) / 2) * 8} cy={CY + 21} r="2.6" fill="#fff" />)}
+      </g>
+    );
+  }
   if (type === 'CDN') { // 從中心往各地散開
     return <g>{[0, 60, 120, 180, 240, 300].map((a) => <g key={a} transform={`rotate(${a} ${cx} ${CY})`}><path d={`M${cx + 13},${CY} H${cx + 26}`} {...line} strokeWidth="3.5" /><circle cx={cx + 29} cy={CY} r="5" fill="#fff" /></g>)}<circle cx={cx} cy={CY} r="9" fill="#fff" /></g>;
   }
@@ -56,8 +67,8 @@ function Icon({ type, size }) {
   return null;
 }
 
-// flat = 小圖示不畫光暈。state：undefined 正常、'warn' 滿載或排隊、'jam' 塞滿、'boot' 開機或重啟中、'dead' 當機
-export function Glyph({ type, g, size, state, flat }) {
+// flat = 小圖示不畫光暈。copies = 總台數（分片 × 每片份數），後面疊出影子，最多畫三層。state：undefined 正常、'warn' 滿載或排隊、'jam' 塞滿、'boot' 開機或重啟中、'dead' 當機
+export function Glyph({ type, g, size, state, flat, copies = 1 }) {
   const base = TYPE_COLOR[type] ?? DEAD_COLOR;
   const c = state === 'dead' ? DEAD_COLOR : state === 'jam' ? JAM_COLOR : base;
   const halo = state === 'jam' ? JAM_COLOR.face : state === 'warn' ? '#f2b63c' : c.top;
@@ -69,6 +80,7 @@ export function Glyph({ type, g, size, state, flat }) {
       {!flat && <g className={alarm ? 'halo alarm' : 'halo'} fill={halo} stroke={halo} strokeLinejoin="round">
         <path d={d} strokeWidth={round + 34} opacity="0.13" /><path d={d} strokeWidth={round + 16} opacity="0.22" />
       </g>}
+      {Array.from({ length: Math.min(3, copies - 1) }, (_, i) => Math.min(3, copies - 1) - i).map((k) => <path key={k} {...body(c.side)} opacity={0.75 - k * 0.15} transform={`translate(${k * 9} ${-k * 7})`} />)}
       {db ? <Discs g={g} size={size} c={c} /> : (
         <>
           <path {...body(c.side)} transform="translate(0 5)" />

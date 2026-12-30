@@ -3,9 +3,7 @@ package sim
 import (
 	"fmt"
 	"math"
-	"slices"
 	"system-design-game/internal/domain/component"
-	"system-design-game/internal/domain/design"
 )
 
 // 內容相關的行為：快取保存時間與舊內容、CDN、物件儲存。規格見 DESIGN_MODES.md。
@@ -58,41 +56,20 @@ func (s *Sim) hits(c component.Component, p Profile, in map[string]*bucket) (rat
 	unseen = math.Max(0, unseen-purged)
 	rate = ttl.hit * (1 - math.Min(maxPurgeCost, purged*purgeCost))
 	if f.kind == FaultCacheFlush { // 清空後在故障期間內線性回升
-		rate *= math.Max(0, (s.t-f.from)/(f.till-f.from))
+		left := math.Max(0, (s.t-f.from)/(f.till-f.from))
+		shards, replicas := s.copies(c)
+		if replicas > 0 && s.t-f.from > FailoverSec {
+			left = 1 // 複本接手，內容還在
+		}
+		rate *= 1 - (1-left)/shards // 只清掉其中一片
 	}
 	if x := unseen * editsPerArticle * ttl.sec; x > 0 { // 保存期間內平均有多少比例的時間是舊版
 		stale = 1 - (1-math.Exp(-x))/x
 	}
+	if _, replicas := s.copies(c); replicas > 0 { // 複本慢一拍，也會給舊的
+		stale = 1 - (1-stale)*(1-lagStale(replicas, 0))
+	}
 	return rate, stale
-}
-
-// storageOnly 依內容選路：靜態檔案有物件儲存可去就只去那裡，其他請求不會送進物件儲存
-func (s *Sim) storageOnly(next []design.Connection, p Profile) []design.Connection {
-	if !slices.ContainsFunc(next, func(e design.Connection) bool { return s.comps[e.ToID].Type == component.ObjectStorage }) {
-		return next
-	}
-	var storage, rest []design.Connection
-	for _, e := range next {
-		if s.comps[e.ToID].Type == component.ObjectStorage {
-			storage = append(storage, e)
-		} else {
-			rest = append(rest, e)
-		}
-	}
-	if p.Static && len(storage) > 0 {
-		return storage
-	}
-	return rest
-}
-
-// weight 是一個請求在伺服器與資料庫上抵幾個一般請求（圖片、影片較重）
-func (s *Sim) weight(pid string) float64 {
-	for _, tr := range s.traffic {
-		if tr.Profile.ID == pid && tr.Profile.Weight > 0 {
-			return tr.Profile.Weight
-		}
-	}
-	return 1
 }
 
 // MaxStale：某類請求拿到舊內容的比例不得超過 pct%

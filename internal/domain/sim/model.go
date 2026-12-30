@@ -18,6 +18,17 @@ type Profile struct {
 	Weight    float64 `json:"weight,omitempty"` // 在伺服器與資料庫上抵幾個一般請求，0 = 1
 	FarMS     float64 `json:"far_ms,omitempty"` // 海外請求多花的來回時間；在 CDN 完成就省掉
 	Method    string  `json:"method"`           // RESTful 方法；前端依此決定請求球的顏色
+	Hot       float64 `json:"hot,omitempty"`    // 集中在同一筆熱門資料的比例（0~1）：分片分不掉
+
+	// 背景工作（見 jobs.go）
+	Async       bool     `json:"async,omitempty"` // 這是背景工作，不是使用者送來的請求
+	InMemory    bool     `json:"-"`               // 寫進快取就算完成（動態牆的粉絲清單存在快取裡）
+	Job         *Profile `json:"job,omitempty"`   // 每個請求帶出的工作
+	Fan         float64  `json:"fan,omitempty"`   // 每個請求帶出幾份
+	SyncMS      float64  `json:"-"`               // 伺服器自己做工作時，請求要多等多久
+	JobOptional bool     `json:"-"`               // 沒交出去就不做，改成讀取時現組（PullJob 指向它的讀取變重）
+	PullJob     string   `json:"-"`
+	PullWeight  float64  `json:"-"` // 沒有先推好時，資料庫查一次抵幾個一般請求
 }
 
 // Traffic 是某類請求的流量；事件中出現同 Profile.ID 時 RPS 會疊加
@@ -81,6 +92,7 @@ type Level struct {
 	Growth      *Growth                  `json:"growth,omitempty"`
 	Components  []component.Type         `json:"components"` // 可用組件
 	Events      []Event                  `json:"events"`
+	Cluster     bool                     `json:"cluster,omitempty"`     // 開放資料庫與快取的複本、分片
 	Checkpoints []Checkpoint             `json:"checkpoints,omitempty"` // 連續章節的存檔點
 	random      func(*rand.Rand) []Event // 每場隨機排定的事件，由 Randomize 展開
 }
@@ -114,7 +126,8 @@ type ProfileStat struct {
 	OfferedRPS   float64                    `json:"offered_rps"`
 	DoneRPS      float64                    `json:"done_rps"`
 	DropRPS      float64                    `json:"drop_rps"`
-	StaleRPS     float64                    `json:"stale_rps"` // 完成的請求中拿到舊內容的
+	StaleRPS     float64                    `json:"stale_rps"`         // 完成的請求中拿到舊內容的
+	WaitMS       float64                    `json:"wait_ms,omitempty"` // 背景工作在佇列裡還要等多久
 	AvgLatencyMS float64                    `json:"avg_latency_ms"`
 	MaxLatencyMS float64                    `json:"max_latency_ms"`
 	DoneAt       map[component.Type]float64 `json:"done_at"` // 在哪類組件完成（拓撲規則用）

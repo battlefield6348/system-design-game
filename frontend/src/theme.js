@@ -23,6 +23,8 @@ export const TYPE_COLOR = {
   DATABASE: { top: '#f9c385', face: '#eea355', side: '#cb7f34' },
   CDN: { top: '#aab7f8', face: '#8291ee', side: '#5f6dcc' },
   OBJECT_STORAGE: { top: '#f8b6c3', face: '#ec90a3', side: '#c8687e' },
+  MESSAGE_QUEUE: { top: '#8fdcdc', face: '#5cc0c4', side: '#3a979c' },
+  WORKER: { top: '#c9dc8e', face: '#a5c25c', side: '#7f9a3b' },
 };
 export const DEAD_COLOR = { top: '#9a97a8', face: '#7e7b8f', side: '#5f5c70' }; // 停止服務
 export const JAM_COLOR = { top: '#f9aaa5', face: '#ee7a75', side: '#c95450' }; // 塞滿、開始丟棄
@@ -41,5 +43,7 @@ export function geo(type, size) {
     DATABASE: { w: 82, h: 46 + 15 * u },
     CDN: { w: 88, h: 88 },
     OBJECT_STORAGE: { w: 84, h: 74 },
+    MESSAGE_QUEUE: { w: 112, h: 58 },
+    WORKER: { w: 56 + 8 * u, h: 56 + 8 * u },
   }[type] ?? { w: 64, h: 64 };
 }

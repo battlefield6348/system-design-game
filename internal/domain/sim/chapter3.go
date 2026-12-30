@@ -20,7 +20,7 @@ func chapter3() *Level {
 		ID: "3", Mode: Campaign, Title: "第 3 章：快取與 CDN", Summary: "資料庫撐不住所有讀取。用快取擋、把圖片搬走，也要承擔舊內容與快取清空的風險。",
 		DurationSec: 1080, GraceSec: 15, StarCost: 1500, StarSat: 0.98,
 		Growth:     &Growth{PerHappy: 0.00003, PerUnhappy: 0.005, SlowMS: 500},
-		Components: allComponents,
+		Components: []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage},
 		Checkpoints: []Checkpoint{
 			{AtSec: 0, Title: "熱門文章"},
 			{AtSec: 240, Title: "改了文章卻沒更新"},

@@ -184,7 +184,7 @@ func TestTinyURLAcrossSeeds(t *testing.T) {
 	t.Parallel()
 	sturdy := fleet("XL", true, "L", "L", "L", "L", "L", "L")
 	lean := map[float64]*design.Design{50: fleet("L", true, "L", "L", "L"), 140: fleet("XL", true, "L", "L", "L", "L"), 240: sturdy}
-	var three atomic.Int32
+	var won atomic.Int32                // 三星的玩法見 TestShardedClassicsStillRewardGrowingWithTraffic
 	t.Run("seeds", func(t *testing.T) { // 各種子互不相依，平行跑
 		for seed := range int64(seeds) {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -200,16 +200,16 @@ func TestTinyURLAcrossSeeds(t *testing.T) {
 				if r := play(fleet("XL", true, "XL"), nil); r.Status != "failed" {
 					t.Errorf("單台伺服器應該失敗")
 				}
-				if r := play(fleet("L", true, "L", "L"), lean); r.Stars == 3 {
-					three.Add(1)
+				if r := play(fleet("L", true, "L", "L"), lean); r.Status == "won" {
+					won.Add(1)
 				}
 			})
 		}
 	})
-	if three.Load() < seeds*8/10 {
-		t.Errorf("跟著流量擴充通常要能拿三星，got %d/%d", three.Load(), seeds)
+	if won.Load() < seeds*8/10 {
+		t.Errorf("跟著流量擴充通常要能過關，got %d/%d", won.Load(), seeds)
 	}
-	t.Logf("three stars: %d/%d", three.Load(), seeds)
+	t.Logf("won: %d/%d", won.Load(), seeds)
 }
 
 func TestRandomizeIsReproducibleAndCoversEveryIncident(t *testing.T) {

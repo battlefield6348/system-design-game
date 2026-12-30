@@ -48,3 +48,6 @@
 .halo.alarm { animation: alarm 1s ease-in-out infinite; }
 @keyframes alarm { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .halo.alarm { animation: none; } .part-card { transition: none; } }
+
+/* 筆電寬度：上方列不換行、元件列不壓到右側評分 */
+@media (max-width: 1400px) { .part-card { width: 76px; } .topbar .pill { gap: 10px; padding-left: 8px; padding-right: 8px; } .topbar .g-btn { padding-left: 10px; padding-right: 10px; } }

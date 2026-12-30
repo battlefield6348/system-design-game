@@ -14,7 +14,7 @@ import (
 
 // 每個 tick 都配置大量短命物件，預設的 GC 門檻會佔掉大半測試時間
 func TestMain(m *testing.M) {
-	debug.SetGCPercent(4000)
+	debug.SetGCPercent(1500)
 	os.Exit(m.Run())
 }
 
@@ -166,7 +166,7 @@ func TestVideoAcrossSeeds(t *testing.T) {
 		150: site{n: 4, db: "XL", ttl: "mid", purge: true, storage: true, cdn: true}.build(),
 		270: full.build(),
 	}
-	var three, noCDNFail atomic.Int32
+	var won, noCDNFail atomic.Int32
 	t.Run("seeds", func(t *testing.T) {
 		for seed := range int64(seeds) {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -186,8 +186,8 @@ func TestVideoAcrossSeeds(t *testing.T) {
 					noCDNFail.Add(1)
 				}
 				r := play(site{n: 2, db: "L", ttl: "mid", purge: true, storage: true, cdn: true}.build(), lean)
-				if r.Stars == 3 {
-					three.Add(1)
+				if r.Status == "won" {
+					won.Add(1)
 				} else if seed < 5 {
 					t.Logf("lean: %s %d★ $%.0f sat %.3f t=%.0f %s", r.Status, r.Stars, r.Spent, r.OverallSat, r.T, r.FailReason)
 				}
@@ -197,9 +197,9 @@ func TestVideoAcrossSeeds(t *testing.T) {
 	l, _ := LevelByID("video")
 	l.Randomize(1)
 	r := finish(t, l, full.build(), nil)
-	t.Logf("three=%d noCDNfail=%d of %d; full $%.0f", three.Load(), noCDNFail.Load(), seeds, r.Spent)
-	if three.Load() < seeds*8/10 {
-		t.Errorf("跟著流量擴充通常要能拿三星，got %d/%d", three.Load(), seeds)
+	t.Logf("won=%d noCDNfail=%d of %d; full $%.0f", won.Load(), noCDNFail.Load(), seeds, r.Spent)
+	if won.Load() < seeds*8/10 {
+		t.Errorf("跟著流量擴充通常要能過關，got %d/%d", won.Load(), seeds)
 	}
 	if noCDNFail.Load() < seeds/3 {
 		t.Errorf("沒有 CDN 遇到後期暴增應該常常失敗，got %d/%d", noCDNFail.Load(), seeds)

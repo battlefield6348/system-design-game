@@ -3,6 +3,7 @@ package sim
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"system-design-game/internal/domain/component"
 	"system-design-game/internal/domain/design"
@@ -17,6 +18,8 @@ var defaults = map[component.Type]spec{
 	component.Cache:         {1000, 2, 2000, 0.03},
 	component.LoadBalancer:  {1000, 1, 2000, 0.02},
 	component.CDN:           {2000, 10, 4000, 0.12},
+	component.MessageQueue:  {0, 5, 50000, 0.03}, // 能送出多少由後面的 Worker 決定
+	component.Worker:        {40, 30, 80, 0.05},
 	component.ObjectStorage: {400, 40, 800, 0.03},
 }
 
@@ -37,7 +40,7 @@ const ResizeSec = 8.0
 const BootSec = 8.0
 
 // sizedQPS：可選大小的組件在 M 規格時的容量（資料庫選了大小就不再用預設容量）
-var sizedQPS = map[component.Type]float64{component.WebServer: 40, component.Database: 60}
+var sizedQPS = map[component.Type]float64{component.WebServer: 40, component.Database: 60, component.Worker: 40}
 
 // RampSec：開場後事件帶來的流量在這段時間內線性長上去，不會一瞬間灌進來
 const RampSec = 20.0
@@ -73,6 +76,8 @@ type Sim struct {
 	redSince    map[string]float64
 	downUntil   map[string]float64 // 整個節點的停機結束時間（資料庫換規格、伺服器與資料庫開機）
 	faults      map[string]activeFault
+	syncing     map[string]syncing // 正在同步的複本
+	defs        map[string]Profile // 本 tick 出現的請求與工作定義
 	inRPS       map[string]float64 // 上個 tick 各節點的流量（挑故障目標用）
 	ramps       []ramp
 	happySum    float64 // 整場累計：滿意請求數、送出請求數（第三顆星用）
@@ -88,7 +93,7 @@ type Sim struct {
 
 // New 建立一場關卡
 func New(level *Level, d *design.Design) (*Sim, error) {
-	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, downUntil: map[string]float64{}, faults: map[string]activeFault{}, status: "running"}
+	s := &Sim{level: level, backlog: map[string]float64{}, share: map[string]map[string]float64{}, inst: map[string][]*instance{}, redSince: map[string]float64{}, downUntil: map[string]float64{}, faults: map[string]activeFault{}, syncing: map[string]syncing{}, status: "running"}
 	return s, s.SetDesign(d)
 }
 
@@ -131,11 +136,22 @@ func (s *Sim) SetDesign(d *design.Design) error {
 	}
 	for id, c := range comps {
 		old, ok := s.comps[id]
-		if !ok && s.t > 0 && (c.Type == component.WebServer || c.Type == component.Database) {
+		if !ok && s.t > 0 && (c.Type == component.WebServer || c.Type == component.Database || c.Type == component.Worker) {
 			s.downUntil[id] = s.t + BootSec
 		}
 		if ok && s.t > 0 && c.Type != component.WebServer && old.Properties["size"] != c.Properties["size"] {
 			s.downUntil[id] = s.t + ResizeSec // 資料庫換規格同樣要停機
+		}
+		if ok && s.t > 0 && clustered(c.Type) {
+			if num(old.Properties, "shards", 1) != num(c.Properties, "shards", 1) {
+				s.downUntil[id] = s.t + ResizeSec // 重新分片要搬資料
+			}
+			if have, want := num(old.Properties, "replicas", 0), num(c.Properties, "replicas", 0); want > have {
+				if g := s.syncing[id]; s.t < g.till {
+					have = math.Min(have, g.replicas)
+				}
+				s.syncing[id] = syncing{have, s.t + BootSec}
+			}
 		}
 		if ok && s.t > 0 && c.Type == component.WebServer && old.Properties["size"] != c.Properties["size"] {
 			_, n := specOf(c)
@@ -259,6 +275,21 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		res.ProfileDef = append(res.ProfileDef, tr.Profile)
 		res.Profiles[tr.Profile.ID] = &ProfileStat{OfferedRPS: tr.RPS * mul, DoneAt: map[component.Type]float64{}}
 	}
+	for _, tr := range s.traffic {
+		if j := tr.Profile.Job; j != nil && res.Profiles[j.ID] == nil {
+			profiles[j.ID] = *j
+			res.ProfileDef = append(res.ProfileDef, *j)
+			res.Profiles[j.ID] = &ProfileStat{DoneAt: map[component.Type]float64{}}
+		}
+	}
+	for pid, p := range profiles { // 動態牆沒有先推好的部分，讀取時現組比較重
+		if p.PullJob != "" {
+			p.PullWeight += (1 - p.PullWeight) * s.pushShare(profiles[p.PullJob])
+			profiles[pid] = p
+		}
+	}
+	s.defs = profiles
+	viaQueue := map[string]string{} // 工作 → 本 tick 經過的佇列；做失敗會放回去重試
 
 	// 2. 流量注入所有流量來源（多個來源平分）
 	in := map[string]map[string]*bucket{}
@@ -311,7 +342,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			share = s.share[id]
 		}
 
-		var passRPS, queueLat float64
+		var passRPS, queueLat, lagged float64
+		var byWorker map[string]float64
+		shards, replicas := s.copies(c)
 		nodeLat := map[string]float64{} // 各請求類型在此節點的基礎延遲（不含排隊）
 		stat := NodeStat{ID: id, Type: c.Type, InRPS: total}
 		if c.Type == component.TrafficSource {
@@ -322,23 +355,31 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if c.Type == component.WebServer {
 				capacity, nodeLat, stat.Instances = s.serverCapacity(id, sp, int(inst), share)
 			} else {
-				var work float64
-				for pid, f := range share {
+				for pid := range share {
 					nodeLat[pid] = sp.baseLat
-					work += f * s.weight(pid)
 				}
-				if c.Type == component.Database && work > 0 {
-					capacity /= work
+				switch c.Type {
+				case component.MessageQueue:
+					byWorker, capacity = s.pull(id, share)
+				case component.Worker:
+					capacity = s.workerCapacity(id, share)
 				}
 			}
+			lost := 0.0 // 直接失敗的比例（資料庫某一片沒有主機）
 			if left := s.downUntil[id] - s.t; left > 0 {
 				capacity, stat.DownLeft = 0, left
 			}
 			if f := s.faultOf(id); f.kind != "" {
 				stat.Fault, stat.FaultLeft = f.kind, f.till-s.t
 				switch f.kind {
-				case FaultCrash:
+				case FaultCrash, FaultWorker:
 					capacity = 0
+				case FaultDBCrash:
+					if replicas > 0 && s.t-f.from > FailoverSec {
+						replicas--
+					} else {
+						lost = 1 / shards
+					}
 				case FaultSlowDB:
 					capacity *= slowDBCapacity
 					for pid := range nodeLat {
@@ -346,7 +387,10 @@ func (s *Sim) Tick(dt float64) *TickResult {
 					}
 				}
 			}
-			offered := total*dt + s.backlog[id]
+			if clustered(c.Type) {
+				capacity /= s.loadPerRequest(c, share, shards, replicas)
+			}
+			offered := total*(1-lost)*dt + s.backlog[id]
 			processed := math.Min(offered, capacity*dt)
 			backlog := offered - processed
 			dropped := math.Max(0, backlog-sp.maxQueue)
@@ -355,10 +399,14 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if capacity > 0 {
 				queueLat = backlog / capacity * 1000
 			}
-			res.CostPerSec += sp.cost * inst
+			if capacity > 0 && dt > 0 {
+				lagged = lagStale(replicas, offered/(capacity*dt))
+			}
+			n, r := owned(c)
+			res.CostPerSec += sp.cost * inst * n * (1 + r)
 			if dt > 0 {
 				passRPS = processed / dt
-				stat.DropRPS = dropped / dt
+				stat.DropRPS = dropped/dt + total*lost
 			}
 			stat.Capacity, stat.Backlog, stat.MaxQueue, stat.LatencyMS = capacity, backlog, sp.maxQueue, queueLat
 			for pid, f := range share {
@@ -370,13 +418,27 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		}
 
 		dropRPS := stat.DropRPS
+		drop := func(pid string, rps float64) {
+			if q := viaQueue[pid]; q != "" && q != id { // 佇列要等工作做完才刪掉它，失敗就重來
+				s.backlog[q] += rps * dt
+				return
+			}
+			res.Profiles[pid].DropRPS += rps
+		}
 		for pid, frac := range share {
 			p, ok := profiles[pid]
 			if !ok {
 				continue
 			}
 			ps := res.Profiles[pid]
-			ps.DropRPS += dropRPS * frac
+			drop(pid, dropRPS*frac)
+			if c.Type == component.MessageQueue {
+				viaQueue[pid] = id
+				ps.WaitMS = math.Max(ps.WaitMS, math.Min(maxWaitMS, queueLat))
+				if stat.Capacity == 0 {
+					ps.WaitMS = maxWaitMS
+				}
+			}
 			out := passRPS * frac
 			if out <= 0 {
 				continue
@@ -385,45 +447,61 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if b := bs[pid]; b != nil && b.rps > 0 {
 				lat += b.latSum / b.rps
 			}
+			if p.InMemory && c.Type == component.Cache {
+				ps.done(c.Type, out, lat, p)
+				continue
+			}
 			if rate, stale := s.hits(c, p, bs); rate > 0 {
 				hit := out * rate
 				ps.done(c.Type, hit, lat, p)
 				ps.StaleRPS += hit * stale
 				out -= hit
 			}
-			var next []design.Connection
-			for _, e := range s.out[id] {
-				if matches(e.TrafficType, p) {
-					next = append(next, e)
-				}
-			}
-			next = s.storageOnly(next, p)
-			if c.Type == component.LoadBalancer { // 健康檢查：停機中的後端先跳過；全倒就照送（反正都會掉）
-				var up []design.Connection
-				for _, e := range next {
-					if !s.down(e.ToID) {
-						up = append(up, e)
+			// send 把 rps 份 p 送往下一站；沒有下一站就在這裡完成
+			send := func(p Profile, rps, lat float64) {
+				ps := res.Profiles[p.ID]
+				next := s.route(id, p)
+				if c.Type == component.LoadBalancer { // 健康檢查：停機中的後端先跳過；全倒就照送（反正都會掉）
+					var up []design.Connection
+					for _, e := range next {
+						if !s.down(e.ToID) {
+							up = append(up, e)
+						}
+					}
+					if len(up) > 0 {
+						next = up
 					}
 				}
-				if len(up) > 0 {
-					next = up
+				if len(next) == 0 {
+					if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
+						ps.DropRPS += rps
+					} else if !p.Write && (c.Type == component.Cache && p.Cacheable || c.Type == component.CDN && p.Static) { // 未命中又沒有下游可查 = 找不到資料
+						ps.DropRPS += rps
+						stat.DropRPS += rps
+					} else {
+						ps.done(c.Type, rps, lat, p)
+						if c.Type == component.Database && !p.Write {
+							ps.StaleRPS += rps * lagged
+						}
+					}
+					return
+				}
+				for _, e := range next {
+					r := rps / float64(len(next))
+					if c.Type == component.MessageQueue { // Worker 有空才來拿，能做多的拿多
+						r = rps * byWorker[e.ToID] / stat.Capacity
+					}
+					if r <= 0 {
+						continue
+					}
+					add(e.ToID, p.ID, r, lat)
+					res.Edges = append(res.Edges, EdgeFlow{From: id, To: e.ToID, Profile: p.ID, RPS: r})
 				}
 			}
-			if len(next) == 0 {
-				if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
-					ps.DropRPS += out
-				} else if !p.Write && (c.Type == component.Cache && p.Cacheable || c.Type == component.CDN && p.Static) { // 未命中又沒有下游可查 = 找不到資料
-					ps.DropRPS += out
-					stat.DropRPS += out
-				} else {
-					ps.done(c.Type, out, lat, p)
-				}
-				continue
-			}
-			for _, e := range next {
-				r := out / float64(len(next))
-				add(e.ToID, pid, r, lat)
-				res.Edges = append(res.Edges, EdgeFlow{From: id, To: e.ToID, Profile: pid, RPS: r})
+			send(p, out, lat)
+			if j := p.Job; j != nil && c.Type == component.WebServer && (!p.JobOptional || s.offloads(id, *j)) {
+				res.Profiles[j.ID].OfferedRPS += out * p.Fan
+				send(*j, out*p.Fan, 0)
 			}
 		}
 		res.Nodes = append(res.Nodes, stat)
@@ -478,7 +556,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 
 // down：節點正在停機（當機、開機、換規格，或伺服器每台都在部署）
 func (s *Sim) down(id string) bool {
-	if s.downUntil[id] > s.t || s.faultOf(id).kind == FaultCrash {
+	if s.downUntil[id] > s.t || slices.Contains([]FaultKind{FaultCrash, FaultWorker}, s.faultOf(id).kind) {
 		return true
 	}
 	ins := s.inst[id]

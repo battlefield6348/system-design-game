@@ -131,7 +131,8 @@ func (s *Sim) serverCapacity(node string, sp spec, n int, share map[string]float
 		stats = append(stats, st)
 		var work float64 // 每個請求平均要花幾個「基準請求」的時間
 		for pid, f := range share {
-			work += f * s.weight(pid) / in.code.tier(pid).speed
+			w, _ := s.serverWork(node, pid)
+			work += f * w / in.code.tier(pid).speed
 		}
 		c := sp.maxQPS
 		if work > 0 {
@@ -147,6 +148,8 @@ func (s *Sim) serverCapacity(node string, sp spec, n int, share map[string]float
 		if capacity > 0 {
 			baseLat[pid] = sp.baseLat * latW[pid] / capacity
 		}
+		_, wait := s.serverWork(node, pid)
+		baseLat[pid] += wait
 	}
 	return capacity, baseLat, stats
 }

@@ -9,7 +9,7 @@ import (
 // 經典題：所有元件全開，突發事件每場隨機。規劃見 DESIGN_MODES.md。
 
 // allComponents 是引擎目前支援的所有元件；新元件做好後加在這裡，每道經典題同步開放
-var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage}
+var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage, component.MessageQueue, component.Worker}
 
 var (
 	redirect   = Profile{ID: "redirect", Name: "跳轉", Path: "/{code}", Cacheable: true, Method: "GET"}
@@ -33,16 +33,23 @@ func (l *Level) Randomize(seed int64) {
 	})
 }
 
-// randomIncidents 讓每種突發事件各出現一次，順序、時間、規模、目標隨機；extra 是這一題特有的事件。
+var faultText = map[FaultKind]string{
+	FaultCrash:      "☄️ 一台伺服器當機了！",
+	FaultSlowDB:     "☄️ 資料庫變慢了！",
+	FaultCacheFlush: "☄️ 快取重啟，裡面的資料全部清空！",
+	FaultCDNDown:    "☄️ CDN 節點失效，影片請求全部打回源站！",
+	FaultDBCrash:    "☄️ 資料庫主機當機了！沒有複本的話，那一片資料暫時讀寫都不行。",
+	FaultWorker:     "☄️ 一組 Worker 當機了！",
+}
+
+// incidentsOf 讓流量暴增和 kinds 裡的故障各出現一次，順序、時間、規模、目標隨機。
 // 每 95 秒一個時段，最晚開始 +25 秒、最長 35 秒，事件之間至少留 35 秒恢復。
-func randomIncidents(r *rand.Rand, extra ...Event) []Event {
-	evs := append([]Event{
-		{Message: "☄️ 你的服務登上熱門話題，流量暴增！", Forecast: "你的服務快要登上熱門話題，流量可能暴增。",
-			Meteor: &Meteor{Multiplier: 1.6 + 0.6*r.Float64()}},
-		{Message: "☄️ 一台伺服器當機了！", Fault: &Fault{Kind: FaultCrash, Pick: 1 + r.Intn(100)}},
-		{Message: "☄️ 資料庫變慢了！", Fault: &Fault{Kind: FaultSlowDB}},
-		{Message: "☄️ 快取重啟，裡面的資料全部清空！", Fault: &Fault{Kind: FaultCacheFlush}},
-	}, extra...)
+func incidentsOf(r *rand.Rand, kinds ...FaultKind) []Event {
+	evs := []Event{{Message: "☄️ 你的服務登上熱門話題，流量暴增！", Forecast: "你的服務快要登上熱門話題，流量可能暴增。",
+		Meteor: &Meteor{Multiplier: 1.6 + 0.6*r.Float64()}}}
+	for _, k := range kinds {
+		evs = append(evs, Event{Message: faultText[k], Fault: &Fault{Kind: k, Pick: 1 + r.Intn(100)}})
+	}
 	r.Shuffle(len(evs), func(i, j int) { evs[i], evs[j] = evs[j], evs[i] })
 	for i := range evs {
 		evs[i].AtSec = float64(80 + 95*i + r.Intn(26))
@@ -62,10 +69,10 @@ func tinyURL() *Level {
 	}
 	return &Level{
 		ID: "tinyurl", Mode: Classic, Title: "短網址", Summary: "跳轉的讀取遠多於建立的寫入。撐過四種隨機突發事件。",
-		DurationSec: 480, GraceSec: 15, StarCost: 650, StarSat: 0.98, // 跟著流量擴充 ≈ $607；一開始就放滿 ≈ $763
+		DurationSec: 480, GraceSec: 15, StarCost: 520, StarSat: 0.98, // 資料庫分片、跟著流量擴充 ≈ $471；一開始就放滿 ≈ $571
 		Growth:     &Growth{PerHappy: 0.00005, PerUnhappy: 0.005, SlowMS: 500},
-		Components: allComponents,
-		random:     func(r *rand.Rand) []Event { return randomIncidents(r) },
+		Components: allComponents, Cluster: true,
+		random: incidents(FaultCrash, FaultSlowDB, FaultCacheFlush),
 		Events: []Event{
 			{AtSec: 0, Message: "短網址服務上線：有人建立短網址，更多人點它跳轉。", Traffic: links(40, 3), Add: []Rule{
 				MaxDropRate("redirect_ok", "跳轉丟棄率 < 1%", redirect.ID, 1),
@@ -92,13 +99,11 @@ func video() *Level {
 		return []Traffic{{segment, seg}, {videoInfo, info}, {upload, up}}
 	}
 	return &Level{
-		ID: "video", Mode: Classic, Title: "影音串流", Summary: "影片又大又多，資訊查詢也不少。連 CDN 都可能失效，源站撐得住嗎？",
-		DurationSec: 540, GraceSec: 15, StarCost: 780, StarSat: 0.98, // 跟著流量擴充 ≈ $728；一開始就放滿 ≈ $859
+		ID: "video", Mode: Classic, Title: "影音串流（Netflix）", Summary: "影片又大又多，資訊查詢也不少。連 CDN 都可能失效，源站撐得住嗎？",
+		DurationSec: 540, GraceSec: 15, StarCost: 610, StarSat: 0.98, // 資料庫分片、跟著流量擴充 ≈ $572；一開始就放滿 ≈ $643
 		Growth:     &Growth{PerHappy: 0.00003, PerUnhappy: 0.005, SlowMS: 500},
-		Components: allComponents,
-		random: func(r *rand.Rand) []Event {
-			return randomIncidents(r, Event{Message: "☄️ CDN 節點失效，影片請求全部打回源站！", Fault: &Fault{Kind: FaultCDNDown}})
-		},
+		Components: allComponents, Cluster: true,
+		random: incidents(FaultCrash, FaultSlowDB, FaultCacheFlush, FaultCDNDown),
 		Events: []Event{
 			{AtSec: 0, Message: "影音平台上線：觀眾先查影片資訊，再一段一段下載影片。", Traffic: mix(60, 30, 2), Add: []Rule{
 				MaxDropRate("segment_ok", "播放影片丟棄率 < 1%", segment.ID, 1),

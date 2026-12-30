@@ -8,10 +8,12 @@ import (
 type FaultKind string
 
 const (
-	FaultCrash      FaultKind = "crash"       // 一台伺服器停止服務
-	FaultSlowDB     FaultKind = "slow_db"     // 資料庫容量變小、延遲變長
-	FaultCacheFlush FaultKind = "cache_flush" // 快取命中率歸零，之後線性回升
-	FaultCDNDown    FaultKind = "cdn_down"    // CDN 節點失效，檔案請求全部打回源站
+	FaultCrash      FaultKind = "crash"        // 一台伺服器停止服務
+	FaultSlowDB     FaultKind = "slow_db"      // 資料庫容量變小、延遲變長
+	FaultCacheFlush FaultKind = "cache_flush"  // 快取命中率歸零，之後線性回升
+	FaultCDNDown    FaultKind = "cdn_down"     // CDN 節點失效，檔案請求全部打回源站
+	FaultDBCrash    FaultKind = "db_crash"     // 資料庫主機當機；有複本就在 FailoverSec 後接手
+	FaultWorker     FaultKind = "worker_crash" // 一組 Worker 停止服務，工作留在佇列裡
 )
 
 // 資料庫變慢時的容量與延遲倍率
@@ -32,6 +34,8 @@ var faultTarget = map[FaultKind]component.Type{
 	FaultSlowDB:     component.Database,
 	FaultCacheFlush: component.Cache,
 	FaultCDNDown:    component.CDN,
+	FaultDBCrash:    component.Database,
+	FaultWorker:     component.Worker,
 }
 
 // activeFault 是某個節點身上正在發生的故障
