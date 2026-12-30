@@ -18,3 +18,11 @@ export function saveStars(id, stars) {
   const best = bestStars();
   if (stars > (best[id] ?? 0)) localStorage.setItem(KEY, JSON.stringify({ ...best, [id]: stars }));
 }
+
+// 關卡照順序解鎖：第一關開放，其餘要先通過前一關。current = 下一個該玩的（全破就沒有）
+export function campaignProgress(levels) {
+  const best = bestStars();
+  const list = levels.filter((l) => l.mode === 'campaign').map((l, i, all) => ({ ...l, stars: best[l.id] ?? 0, locked: i > 0 && !best[l.id] && !best[all[i - 1].id] }));
+  const cur = list.find((l) => !l.locked && !l.stars);
+  return list.map((l) => ({ ...l, current: l === cur }));
+}

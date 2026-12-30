@@ -765,7 +765,8 @@ function Inner() {
   };
   const campaign = levels.filter((l) => l.mode === 'campaign'), at = campaign.findIndex((l) => l.id === LEVEL_ID);
   const next = at >= 0 ? campaign[at + 1] : undefined; // 經典題沒有下一關
-  const leaveGame = (e) => { if (!over && (ui?.t ?? 0) > 0 && !window.confirm('離開後這一場的進度不會保留，要回首頁嗎？')) e.preventDefault(); };
+  const back = at >= 0 ? '?map' : './'; // 關卡回選關地圖，經典題回首頁
+  const leaveGame = (e) => { if (!over && (ui?.t ?? 0) > 0 && !window.confirm('離開後這一場的進度不會保留，要離開嗎？')) e.preventDefault(); };
   const okCount = (ui?.rules ?? []).filter((r) => r.ok).length;
 
   const pct = ui ? Math.round(ui.satisfaction * 100) : 100;
@@ -788,7 +789,7 @@ function Inner() {
 
       <div className="topbar">
         <div className="pill">
-          <a className="g-btn" href="./" onClick={leaveGame}>← 首頁</a>
+          <a className="g-btn" href={back} onClick={leaveGame}>← {at >= 0 ? '選關' : '首頁'}</a>
           <span>
             <b style={{ fontSize: 15 }}>{levelInfo?.title ?? '載入中…'}</b>
             <span style={{ ...caption, display: 'block' }}>{cps.length > 0 && `${cps[stageIdx].title} · `}{clock(ui?.t ?? 0)} / {clock(levelInfo?.duration_sec ?? 0)}</span>
@@ -918,7 +919,7 @@ function Inner() {
               {ui.status === 'failed' && saved.current && <button className="g-btn primary" onClick={restoreCheckpoint}>↩ 回到存檔點：{saved.current.title}</button>}
               <button className={`g-btn ${(ui.status === 'won' && next) || (ui.status === 'failed' && saved.current) ? '' : 'primary'}`} onClick={restart}>↺ {cps.length ? '整章重來' : '再玩一次'}</button>
               {ui.status === 'won' && next && <a href={`?level=${next.id}`} className="g-btn primary">下一關：{next.title} →</a>}
-              {ui.status === 'won' && !next && <a href="./" className="g-btn">回首頁</a>}
+              {ui.status === 'won' && <a href={back} className="g-btn">{at >= 0 ? '選關' : '回首頁'}</a>}
             </div>
           </div>
         </div>

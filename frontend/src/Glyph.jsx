@@ -95,3 +95,5 @@ const Bush = ({ side }) => (
 );
 // 畫面左下、右下的灌木，純裝飾
 export const Garden = () => <><Bush side="left" /><Bush side="right" /></>;
+
+export const Stars = ({ n }) => <span role="img" aria-label={n ? `最佳 ${n} 顆星` : '尚未過關'} className="home-stars">{'★'.repeat(n)}<i>{'★'.repeat(3 - n)}</i></span>;
