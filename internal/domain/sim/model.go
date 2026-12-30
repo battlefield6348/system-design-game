@@ -9,12 +9,15 @@ import (
 
 // Profile 是一種請求，帶語意讓組件能依內容決定行為
 type Profile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Write     bool   `json:"write"`
-	Cacheable bool   `json:"cacheable"`
-	Method    string `json:"method"` // RESTful 方法；前端依此決定請求球的顏色
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Path      string  `json:"path"`
+	Write     bool    `json:"write"`
+	Cacheable bool    `json:"cacheable"`
+	Static    bool    `json:"static"`           // 圖片、影片等檔案：CDN 能就近回應，也能放物件儲存
+	Weight    float64 `json:"weight,omitempty"` // 在伺服器與資料庫上抵幾個一般請求，0 = 1
+	FarMS     float64 `json:"far_ms,omitempty"` // 海外請求多花的來回時間；在 CDN 完成就省掉
+	Method    string  `json:"method"`           // RESTful 方法；前端依此決定請求球的顏色
 }
 
 // Traffic 是某類請求的流量；事件中出現同 Profile.ID 時 RPS 會疊加
@@ -111,6 +114,7 @@ type ProfileStat struct {
 	OfferedRPS   float64                    `json:"offered_rps"`
 	DoneRPS      float64                    `json:"done_rps"`
 	DropRPS      float64                    `json:"drop_rps"`
+	StaleRPS     float64                    `json:"stale_rps"` // 完成的請求中拿到舊內容的
 	AvgLatencyMS float64                    `json:"avg_latency_ms"`
 	MaxLatencyMS float64                    `json:"max_latency_ms"`
 	DoneAt       map[component.Type]float64 `json:"done_at"` // 在哪類組件完成（拓撲規則用）

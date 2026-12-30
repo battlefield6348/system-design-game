@@ -7,12 +7,13 @@ const poly = (pts) => `M${pts.map(([x, y]) => `${x},${y}`).join(' L')} Z`;
 // 正面輪廓；LB、快取用粗圓角描邊把尖角磨圓，所以路徑本身往內縮
 function shape(type, { w, h }) {
   const x0 = cx - w / 2, y0 = CY - h / 2;
-  if (type === 'TRAFFIC_SOURCE') return { d: `M${x0},${CY} a${w / 2},${w / 2} 0 1 0 ${w},0 a${w / 2},${w / 2} 0 1 0 ${-w},0 Z`, round: 0 };
+  if (type === 'TRAFFIC_SOURCE' || type === 'CDN') return { d: `M${x0},${CY} a${w / 2},${w / 2} 0 1 0 ${w},0 a${w / 2},${w / 2} 0 1 0 ${-w},0 Z`, round: 0 };
   if (type === 'LOAD_BALANCER') {
     const a = w / 2 - 7, b = h / 2 - 7;
     return { d: poly([[cx - a, CY], [cx - a / 2, CY - b], [cx + a / 2, CY - b], [cx + a, CY], [cx + a / 2, CY + b], [cx - a / 2, CY + b]]), round: 14 };
   }
   if (type === 'CACHE') { const a = w / 2 - 8; return { d: poly([[cx, CY - a], [cx + a, CY], [cx, CY + a], [cx - a, CY]]), round: 16 }; }
+  if (type === 'OBJECT_STORAGE') { const a = w / 2 - 6, b = h / 2 - 6; return { d: poly([[cx - a, CY - b], [cx + a, CY - b], [cx + a - 11, CY + b], [cx - a + 11, CY + b]]), round: 12 }; } // 水桶
   const r = 18;
   return { d: `M${x0 + r},${y0} h${w - 2 * r} a${r},${r} 0 0 1 ${r},${r} v${h - 2 * r} a${r},${r} 0 0 1 ${-r},${r} h${2 * r - w} a${r},${r} 0 0 1 ${-r},${-r} v${2 * r - h} a${r},${r} 0 0 1 ${r},${-r} Z`, round: 0 };
 }
@@ -45,6 +46,12 @@ function Icon({ type, size }) {
         {Array.from({ length: n }, (_, i) => <circle key={i} cx={cx + (i - (n - 1) / 2) * 8} cy={CY + 21} r="2.6" fill="#fff" />)}
       </g>
     );
+  }
+  if (type === 'CDN') { // 從中心往各地散開
+    return <g>{[0, 60, 120, 180, 240, 300].map((a) => <g key={a} transform={`rotate(${a} ${cx} ${CY})`}><path d={`M${cx + 13},${CY} H${cx + 26}`} {...line} strokeWidth="3.5" /><circle cx={cx + 29} cy={CY} r="5" fill="#fff" /></g>)}<circle cx={cx} cy={CY} r="9" fill="#fff" /></g>;
+  }
+  if (type === 'OBJECT_STORAGE') { // 桶裡放著各種檔案
+    return <g fill="#fff"><path d={`M${cx - 30},${CY - 19} H${cx + 30}`} {...line} strokeWidth="4" /><rect x={cx - 21} y={CY - 4} width="13" height="13" rx="3" /><circle cx={cx + 1} cy={CY + 3} r="7" /><path d={`M${cx + 17},${CY - 4} l7,13 h-14 Z`} stroke="#fff" strokeWidth="2" strokeLinejoin="round" /></g>;
   }
   return null;
 }

@@ -2,7 +2,6 @@ package sim
 
 import (
 	"fmt"
-	"runtime/debug"
 	"sync/atomic"
 	"system-design-game/internal/domain/component"
 	"system-design-game/internal/domain/design"
@@ -182,7 +181,7 @@ func TestChapter2Strategies(t *testing.T) {
 
 func TestTinyURLAcrossSeeds(t *testing.T) {
 	const seeds = 100
-	defer debug.SetGCPercent(debug.SetGCPercent(1000)) // 每個 tick 都配置大量短命物件，預設值會讓 GC 佔掉大半時間
+	t.Parallel()
 	sturdy := fleet("XL", true, "L", "L", "L", "L", "L", "L")
 	lean := map[float64]*design.Design{50: fleet("L", true, "L", "L", "L"), 140: fleet("XL", true, "L", "L", "L", "L"), 240: sturdy}
 	var three atomic.Int32

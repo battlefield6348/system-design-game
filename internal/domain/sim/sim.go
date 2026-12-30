@@ -8,14 +8,16 @@ import (
 	"system-design-game/internal/domain/design"
 )
 
-// spec 是組件的預設效能；Component.Properties 可覆寫（max_qps、base_latency、max_queue、instances、hit_rate）
+// spec 是組件的預設效能；Component.Properties 可覆寫（max_qps、base_latency、max_queue、instances、hit_rate、ttl）
 type spec struct{ maxQPS, baseLat, maxQueue, cost float64 }
 
 var defaults = map[component.Type]spec{
-	component.WebServer:    {40, 30, 80, 0.05},
-	component.Database:     {25, 20, 30, 0.08},
-	component.Cache:        {500, 2, 1000, 0.03},
-	component.LoadBalancer: {1000, 1, 2000, 0.02},
+	component.WebServer:     {40, 30, 80, 0.05},
+	component.Database:      {25, 20, 30, 0.08},
+	component.Cache:         {1000, 2, 2000, 0.03},
+	component.LoadBalancer:  {1000, 1, 2000, 0.02},
+	component.CDN:           {2000, 10, 4000, 0.12},
+	component.ObjectStorage: {400, 40, 800, 0.03},
 }
 
 var genericSpec = spec{50, 50, 100, 0.05}
@@ -207,7 +209,7 @@ type bucket struct{ rps, latSum float64 } // latSum = Σ rps×延遲，用來算
 
 // Tick 推進 dt 秒並回傳結果；關卡結束後時間不再前進
 func (s *Sim) Tick(dt float64) *TickResult {
-	res := &TickResult{Profiles: map[string]*ProfileStat{}, Edges: []EdgeFlow{}} // Edges 不留 nil：前端拿到 [] 而不是 null
+	res := &TickResult{Profiles: map[string]*ProfileStat{}, Edges: make([]EdgeFlow, 0, len(s.design.Connections)*len(s.traffic)), Nodes: make([]NodeStat, 0, len(s.order))} // Edges 不留 nil：前端拿到 [] 而不是 null
 	if s.status == "running" {
 		s.t += dt
 	} else {
@@ -320,8 +322,13 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if c.Type == component.WebServer {
 				capacity, nodeLat, stat.Instances = s.serverCapacity(id, sp, int(inst), share)
 			} else {
-				for pid := range share {
+				var work float64
+				for pid, f := range share {
 					nodeLat[pid] = sp.baseLat
+					work += f * s.weight(pid)
+				}
+				if c.Type == component.Database && work > 0 {
+					capacity /= work
 				}
 			}
 			if left := s.downUntil[id] - s.t; left > 0 {
@@ -378,9 +385,10 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if b := bs[pid]; b != nil && b.rps > 0 {
 				lat += b.latSum / b.rps
 			}
-			if c.Type == component.Cache && p.Cacheable && !p.Write {
-				hit := out * s.hitRate(c)
-				ps.done(c.Type, hit, lat)
+			if rate, stale := s.hits(c, p, bs); rate > 0 {
+				hit := out * rate
+				ps.done(c.Type, hit, lat, p)
+				ps.StaleRPS += hit * stale
 				out -= hit
 			}
 			var next []design.Connection
@@ -389,6 +397,7 @@ func (s *Sim) Tick(dt float64) *TickResult {
 					next = append(next, e)
 				}
 			}
+			next = s.storageOnly(next, p)
 			if c.Type == component.LoadBalancer { // 健康檢查：停機中的後端先跳過；全倒就照送（反正都會掉）
 				var up []design.Connection
 				for _, e := range next {
@@ -403,11 +412,11 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if len(next) == 0 {
 				if c.Type == component.TrafficSource { // 來源沒接任何東西 = 請求沒人處理
 					ps.DropRPS += out
-				} else if c.Type == component.Cache && p.Cacheable && !p.Write { // 未命中又沒有下游可查 = 找不到資料
+				} else if !p.Write && (c.Type == component.Cache && p.Cacheable || c.Type == component.CDN && p.Static) { // 未命中又沒有下游可查 = 找不到資料
 					ps.DropRPS += out
 					stat.DropRPS += out
 				} else {
-					ps.done(c.Type, out, lat)
+					ps.done(c.Type, out, lat, p)
 				}
 				continue
 			}
@@ -481,7 +490,10 @@ func (s *Sim) down(id string) bool {
 	return len(ins) > 0
 }
 
-func (ps *ProfileStat) done(t component.Type, rps, lat float64) {
+func (ps *ProfileStat) done(t component.Type, rps, lat float64, p Profile) {
+	if t != component.CDN {
+		lat += p.FarMS
+	}
 	ps.DoneRPS += rps
 	ps.latSum += rps * lat
 	ps.DoneAt[t] += rps

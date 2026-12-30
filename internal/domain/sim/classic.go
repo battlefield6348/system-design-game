@@ -9,7 +9,7 @@ import (
 // 經典題：所有元件全開，突發事件每場隨機。規劃見 DESIGN_MODES.md。
 
 // allComponents 是引擎目前支援的所有元件；新元件做好後加在這裡，每道經典題同步開放
-var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database}
+var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage}
 
 var (
 	redirect   = Profile{ID: "redirect", Name: "跳轉", Path: "/{code}", Cacheable: true, Method: "GET"}
@@ -33,16 +33,16 @@ func (l *Level) Randomize(seed int64) {
 	})
 }
 
-// randomIncidents 讓四種突發事件各出現一次，順序、時間、規模、目標隨機。
+// randomIncidents 讓每種突發事件各出現一次，順序、時間、規模、目標隨機；extra 是這一題特有的事件。
 // 每 95 秒一個時段，最晚開始 +25 秒、最長 35 秒，事件之間至少留 35 秒恢復。
-func randomIncidents(r *rand.Rand) []Event {
-	evs := []Event{
-		{Message: "☄️ 有支影片放了你的短網址，流量暴增！", Forecast: "有支熱門影片即將放上你的短網址，流量可能暴增。",
+func randomIncidents(r *rand.Rand, extra ...Event) []Event {
+	evs := append([]Event{
+		{Message: "☄️ 你的服務登上熱門話題，流量暴增！", Forecast: "你的服務快要登上熱門話題，流量可能暴增。",
 			Meteor: &Meteor{Multiplier: 1.6 + 0.6*r.Float64()}},
 		{Message: "☄️ 一台伺服器當機了！", Fault: &Fault{Kind: FaultCrash, Pick: 1 + r.Intn(100)}},
 		{Message: "☄️ 資料庫變慢了！", Fault: &Fault{Kind: FaultSlowDB}},
 		{Message: "☄️ 快取重啟，裡面的資料全部清空！", Fault: &Fault{Kind: FaultCacheFlush}},
-	}
+	}, extra...)
 	r.Shuffle(len(evs), func(i, j int) { evs[i], evs[j] = evs[j], evs[i] })
 	for i := range evs {
 		evs[i].AtSec = float64(80 + 95*i + r.Intn(26))
@@ -65,7 +65,7 @@ func tinyURL() *Level {
 		DurationSec: 480, GraceSec: 15, StarCost: 650, StarSat: 0.98, // 跟著流量擴充 ≈ $607；一開始就放滿 ≈ $763
 		Growth:     &Growth{PerHappy: 0.00005, PerUnhappy: 0.005, SlowMS: 500},
 		Components: allComponents,
-		random:     randomIncidents,
+		random:     func(r *rand.Rand) []Event { return randomIncidents(r) },
 		Events: []Event{
 			{AtSec: 0, Message: "短網址服務上線：有人建立短網址，更多人點它跳轉。", Traffic: links(40, 3), Add: []Rule{
 				MaxDropRate("redirect_ok", "跳轉丟棄率 < 1%", redirect.ID, 1),
@@ -77,6 +77,41 @@ func tinyURL() *Level {
 			{AtSec: 60, Message: "行銷公司開始用你的短網址。", Forecast: "有行銷公司想用你的短網址發活動。", Traffic: links(50, 3)},
 			{AtSec: 150, Message: "社群平台上到處都是你的短網址。", Forecast: "你的短網址開始在社群平台流行。", Traffic: links(50, 4)},
 			{AtSec: 250, Message: "電商把簡訊連結全換成你的短網址。", Forecast: "一家電商準備把簡訊連結換成你的短網址。", Traffic: links(60, 4)},
+		},
+	}
+}
+
+var (
+	segment   = Profile{ID: "segment", Name: "播放影片", Path: "/videos", Static: true, Weight: 4, Method: "GET"}
+	videoInfo = Profile{ID: "video_info", Name: "影片資訊", Path: "/info", Cacheable: true, Method: "GET"}
+	upload    = Profile{ID: "upload", Name: "上傳影片", Path: "/uploads", Static: true, Write: true, Weight: 4, Method: "POST"}
+)
+
+func video() *Level {
+	mix := func(seg, info, up float64) []Traffic {
+		return []Traffic{{segment, seg}, {videoInfo, info}, {upload, up}}
+	}
+	return &Level{
+		ID: "video", Mode: Classic, Title: "影音串流", Summary: "影片又大又多，資訊查詢也不少。連 CDN 都可能失效，源站撐得住嗎？",
+		DurationSec: 540, GraceSec: 15, StarCost: 780, StarSat: 0.98, // 跟著流量擴充 ≈ $728；一開始就放滿 ≈ $859
+		Growth:     &Growth{PerHappy: 0.00003, PerUnhappy: 0.005, SlowMS: 500},
+		Components: allComponents,
+		random: func(r *rand.Rand) []Event {
+			return randomIncidents(r, Event{Message: "☄️ CDN 節點失效，影片請求全部打回源站！", Fault: &Fault{Kind: FaultCDNDown}})
+		},
+		Events: []Event{
+			{AtSec: 0, Message: "影音平台上線：觀眾先查影片資訊，再一段一段下載影片。", Traffic: mix(60, 30, 2), Add: []Rule{
+				MaxDropRate("segment_ok", "播放影片丟棄率 < 1%", segment.ID, 1),
+				MaxLatency("segment_fast", "播放影片延遲 < 200ms", segment.ID, 200),
+				MustCompleteAt("segment_found", "影片要從 CDN 或物件儲存取得", segment.ID, component.CDN, component.ObjectStorage),
+				MaxDropRate("info_ok", "影片資訊丟棄率 < 1%", videoInfo.ID, 1),
+				MustCompleteAt("info_found", "影片資訊要從快取或資料庫查到", videoInfo.ID, component.Cache, component.Database),
+				MaxDropRate("upload_ok", "上傳不可遺失（丟棄率 < 0.1%）", upload.ID, 0.1),
+				MustCompleteAt("upload_saved", "上傳的影片必須存進物件儲存", upload.ID, component.ObjectStorage),
+			}},
+			{AtSec: 60, Message: "幾位創作者帶著粉絲搬過來了。", Forecast: "有創作者想帶粉絲搬到你的平台。", Traffic: mix(80, 30, 2)},
+			{AtSec: 160, Message: "一部影集在你的平台獨家上架。", Forecast: "獨家影集即將上架。", Traffic: mix(100, 40, 2)},
+			{AtSec: 280, Message: "影集完結篇，觀眾全部回來追。", Forecast: "影集快播到完結篇了。", Traffic: mix(80, 40, 2)},
 		},
 	}
 }

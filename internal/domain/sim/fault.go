@@ -1,7 +1,6 @@
 package sim
 
 import (
-	"math"
 	"system-design-game/internal/domain/component"
 )
 
@@ -12,6 +11,7 @@ const (
 	FaultCrash      FaultKind = "crash"       // 一台伺服器停止服務
 	FaultSlowDB     FaultKind = "slow_db"     // 資料庫容量變小、延遲變長
 	FaultCacheFlush FaultKind = "cache_flush" // 快取命中率歸零，之後線性回升
+	FaultCDNDown    FaultKind = "cdn_down"    // CDN 節點失效，檔案請求全部打回源站
 )
 
 // 資料庫變慢時的容量與延遲倍率
@@ -31,6 +31,7 @@ var faultTarget = map[FaultKind]component.Type{
 	FaultCrash:      component.WebServer,
 	FaultSlowDB:     component.Database,
 	FaultCacheFlush: component.Cache,
+	FaultCDNDown:    component.CDN,
 }
 
 // activeFault 是某個節點身上正在發生的故障
@@ -68,13 +69,4 @@ func (s *Sim) faultOf(id string) activeFault {
 		return f
 	}
 	return activeFault{}
-}
-
-// hitRate 是快取目前的命中率；清空後在故障期間內線性回升
-func (s *Sim) hitRate(c component.Component) float64 {
-	rate := num(c.Properties, "hit_rate", defaultHitRate)
-	if f := s.faultOf(c.ID); f.kind == FaultCacheFlush {
-		rate *= math.Max(0, (s.t-f.from)/(f.till-f.from))
-	}
-	return rate
 }

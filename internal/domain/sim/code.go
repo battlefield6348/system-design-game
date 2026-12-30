@@ -113,7 +113,7 @@ func (s *Sim) instances(node string, n int) []*instance {
 }
 
 // serverCapacity 算伺服器節點的總容量與各請求類型的基礎延遲。
-// 每台容量 = maxQPS / Σ(占比 / 該類速度倍率)；部署中的機器容量 0。
+// 每台容量 = maxQPS / Σ(占比 × 該類重量 / 該類速度倍率)；部署中的機器容量 0。
 // shortcut: 假設負載平衡依各台容量分流（不是平均分），之後要模擬慢機器拖累整體時再改。
 func (s *Sim) serverCapacity(node string, sp spec, n int, share map[string]float64) (capacity float64, baseLat map[string]float64, stats []InstanceStat) {
 	baseLat = map[string]float64{}
@@ -131,7 +131,7 @@ func (s *Sim) serverCapacity(node string, sp spec, n int, share map[string]float
 		stats = append(stats, st)
 		var work float64 // 每個請求平均要花幾個「基準請求」的時間
 		for pid, f := range share {
-			work += f / in.code.tier(pid).speed
+			work += f * s.weight(pid) / in.code.tier(pid).speed
 		}
 		c := sp.maxQPS
 		if work > 0 {
