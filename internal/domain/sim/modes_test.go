@@ -229,7 +229,7 @@ func TestRandomizeIsReproducibleAndCoversEveryIncident(t *testing.T) {
 	a, n := kinds(1)
 	b, _ := kinds(1)
 	c, _ := kinds(2)
-	if a != b || a == c || n != 4 {
-		t.Fatalf("same seed same plan, other seed differs, 4 incidents: %q %q %q", a, b, c)
+	if a != b || a == c || n != 5 {
+		t.Fatalf("same seed same plan, other seed differs, 5 incidents: %q %q %q", a, b, c)
 	}
 }

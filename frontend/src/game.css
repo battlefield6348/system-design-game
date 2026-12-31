@@ -31,8 +31,8 @@
 .steps span.done { background: #5bb58a; }
 .steps span.now { background: #fff; border: 5px solid #eab03f; box-shadow: 0 0 0 3px #fbe7b8; }
 
-/* 底部元件列 */
-.dock { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); padding: 10px 14px; gap: 6px; z-index: 5; }
+/* 底部元件列：在右側面板（284px）以外的區域置中 */
+.dock { position: absolute; bottom: 18px; left: calc(50% - 142px); transform: translateX(-50%); padding: 10px 14px; gap: 6px; z-index: 5; }
 .part-card { position: relative; width: 88px; padding: 6px 4px; display: flex; flex-direction: column; align-items: center; gap: 1px; border: none; border-radius: 16px; background: transparent; color: #45435a; font-family: inherit; cursor: grab; transition: transform 0.12s, background 0.12s; }
 .part-card[draggable="true"]:hover { transform: translateY(-3px); background: #eef3e2; }
 .part-card:disabled { opacity: 0.45; cursor: default; }

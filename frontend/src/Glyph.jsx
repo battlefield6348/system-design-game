@@ -14,6 +14,7 @@ function shape(type, { w, h }) {
   }
   if (type === 'CACHE') { const a = w / 2 - 8; return { d: poly([[cx, CY - a], [cx + a, CY], [cx, CY + a], [cx - a, CY]]), round: 16 }; }
   if (type === 'OBJECT_STORAGE') { const a = w / 2 - 6, b = h / 2 - 6; return { d: poly([[cx - a, CY - b], [cx + a, CY - b], [cx + a - 11, CY + b], [cx - a + 11, CY + b]]), round: 12 }; } // 水桶
+  if (type === 'API_GATEWAY') { const a = w / 2 - 6, b = h / 2 - 6; return { d: `M${cx - a},${CY - b + 6} L${cx},${CY - b} L${cx + a},${CY - b + 6} V${CY + 4} Q${cx + a},${CY + b - 10} ${cx},${CY + b} Q${cx - a},${CY + b - 10} ${cx - a},${CY + 4} Z`, round: 12 }; } // 盾牌
   const r = 18;
   return { d: `M${x0 + r},${y0} h${w - 2 * r} a${r},${r} 0 0 1 ${r},${r} v${h - 2 * r} a${r},${r} 0 0 1 ${-r},${r} h${2 * r - w} a${r},${r} 0 0 1 ${-r},${-r} v${2 * r - h} a${r},${r} 0 0 1 ${r},${-r} Z`, round: 0 };
 }
@@ -58,6 +59,9 @@ function Icon({ type, size }) {
       </g>
     );
   }
+  if (type === 'API_GATEWAY') return <path d={`M${cx - 20},${CY - 18} H${cx + 20} L${cx + 5},${CY} V${CY + 20} L${cx - 5},${CY + 14} V${CY} Z`} fill="#fff" stroke="#fff" strokeWidth="4" strokeLinejoin="round" />; // 漏斗：只放一部分過去
+  if (type === 'ID_GENERATOR') return <path d={`M${cx - 6},${CY - 19} L${cx - 11},${CY + 19} M${cx + 11},${CY - 19} L${cx + 6},${CY + 19} M${cx - 19},${CY - 7} H${cx + 20} M${cx - 20},${CY + 8} H${cx + 19}`} {...line} />; // # 號碼
+  if (type === 'EXTERNAL_API') return <g><path d={`M${cx - 4},${CY - 15} H${cx - 24} V${CY + 17} H${cx + 14} V${CY + 4}`} {...line} /><path d={`M${cx - 4},${CY + 2} L${cx + 23},${CY - 17} M${cx + 8},${CY - 18} H${cx + 24} V${CY - 3}`} {...line} /></g>; // 往外的箭頭
   if (type === 'CDN') { // 從中心往各地散開
     return <g>{[0, 60, 120, 180, 240, 300].map((a) => <g key={a} transform={`rotate(${a} ${cx} ${CY})`}><path d={`M${cx + 13},${CY} H${cx + 26}`} {...line} strokeWidth="3.5" /><circle cx={cx + 29} cy={CY} r="5" fill="#fff" /></g>)}<circle cx={cx} cy={CY} r="9" fill="#fff" /></g>;
   }

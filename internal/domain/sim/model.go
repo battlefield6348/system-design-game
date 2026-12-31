@@ -28,7 +28,13 @@ type Profile struct {
 	SyncMS      float64  `json:"-"`               // 伺服器自己做工作時，請求要多等多久
 	JobOptional bool     `json:"-"`               // 沒交出去就不做，改成讀取時現組（PullJob 指向它的讀取變重）
 	PullJob     string   `json:"-"`
-	PullWeight  float64  `json:"-"` // 沒有先推好時，資料庫查一次抵幾個一般請求
+	PullWeight  float64  `json:"-"` // 沒有先推好（或 Ask 沒接上）時，資料庫做一次抵幾個一般請求
+
+	// 先問再繼續（見 ask.go）
+	Ask   *Profile         `json:"-"`               // 處理前要先問的事
+	Query bool             `json:"query,omitempty"` // 這是系統內部的查詢，不是使用者送來的請求
+	To    []component.Type `json:"-"`               // 只能送去這幾種元件
+	Bot   bool             `json:"bot,omitempty"`   // 機器人：限流閘道會擋，也不算進滿意度
 }
 
 // Traffic 是某類請求的流量；事件中出現同 Profile.ID 時 RPS 會疊加
@@ -127,6 +133,7 @@ type ProfileStat struct {
 	DoneRPS      float64                    `json:"done_rps"`
 	DropRPS      float64                    `json:"drop_rps"`
 	StaleRPS     float64                    `json:"stale_rps"`         // 完成的請求中拿到舊內容的
+	DupRPS       float64                    `json:"dup_rps,omitempty"` // 重複做的背景工作（重複寄信、重複扣款）
 	WaitMS       float64                    `json:"wait_ms,omitempty"` // 背景工作在佇列裡還要等多久
 	AvgLatencyMS float64                    `json:"avg_latency_ms"`
 	MaxLatencyMS float64                    `json:"max_latency_ms"`

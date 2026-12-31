@@ -20,6 +20,7 @@ const (
 	Worker           Type = "WORKER"
 	VideoTranscoding Type = "VIDEO_TRANSCODING"
 	ExternalAPI      Type = "EXTERNAL_API"
+	IDGenerator      Type = "ID_GENERATOR"
 )
 
 // Component 代表系統中的一個最小單位

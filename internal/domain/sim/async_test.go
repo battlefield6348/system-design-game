@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"system-design-game/internal/domain/component"
 	"system-design-game/internal/domain/design"
@@ -93,10 +94,13 @@ type app struct {
 	workers, priority  int // workers = 一般 Worker 組數；priority = 驗證碼專用 Worker 組數（另一條佇列）
 	cdn, storage, sync bool
 	jobTo              string // Worker 做完送去哪：c / o / 空 = 在 Worker 完成
+	ext                int    // 外部服務數量；兩個時驗證碼佇列獨用一個
+	dedupe, gate       bool   // Worker 先查快取有沒有做過；入口有限流閘道
+	dbStock            bool   // 寫入直接進資料庫，庫存不在快取扣
 }
 
 func (a app) build() *design.Design {
-	d := site{n: a.n, db: a.db, ttl: "mid", purge: true, cdn: a.cdn, storage: a.storage}.build()
+	d := site{n: a.n, db: a.db, ttl: "mid", purge: !a.dbStock, cdn: a.cdn, storage: a.storage}.build()
 	add := func(id string, t component.Type, props component.Metadata) {
 		d.Components = append(d.Components, comp(id, t, props))
 	}
@@ -112,7 +116,18 @@ func (a app) build() *design.Design {
 			link(c.ID, "o", "")
 		}
 	}
+	for i := range a.ext {
+		add(fmt.Sprintf("x%d", i+1), component.ExternalAPI, nil)
+	}
+	if a.gate {
+		add("g", component.APIGateway, nil)
+		d.Connections[0] = conn("u", "g", "")
+		link("g", "lb", "")
+	}
 	if a.sync {
+		for i := range a.n * min(1, a.ext) {
+			link(fmt.Sprintf("s%d", i+1), "x1", "")
+		}
 		return d
 	}
 	queue := func(q, label string, workers int) {
@@ -124,6 +139,14 @@ func (a app) build() *design.Design {
 			w := fmt.Sprintf("%sw%d", q, i+1)
 			add(w, component.Worker, component.Metadata{"size": "L"})
 			link(q, w, "")
+			if a.ext == 2 && q == "q2" {
+				link(w, "x2", "")
+			} else if a.ext > 0 {
+				link(w, "x1", "")
+			}
+			if a.dedupe {
+				link(w, "c", "")
+			}
 			if a.jobTo != "" {
 				link(w, a.jobTo, "")
 			}
@@ -226,7 +249,8 @@ func TestAsyncClassicsAcrossSeeds(t *testing.T) {
 	mostly3 := func(_, three int) bool { return three >= seeds*8/10 }
 	feed := app{n: 8, db: "XL", replicas: 1, cacheReps: 1, workers: 5, jobTo: "c"}
 	yt := app{n: 5, db: "L", cacheReps: 1, workers: 4, cdn: true, storage: true, jobTo: "o"}
-	ntf := app{n: 6, db: "L", replicas: 1, workers: 3, priority: 2}
+	ntf := app{n: 6, db: "L", replicas: 1, workers: 3, priority: 2, ext: 2, dedupe: true}
+	sale := app{n: 7, db: "XL", replicas: 1, cacheReps: 1, workers: 2, ext: 1, dedupe: true, gate: true}
 	with := func(a app, f func(*app)) *design.Design { f(&a); return a.build() }
 	cases := map[string][]variant{
 		"feed": {
@@ -251,8 +275,19 @@ func TestAsyncClassicsAcrossSeeds(t *testing.T) {
 			{"全擠同一條佇列", with(ntf, func(a *app) { a.priority = 0 }), nil, never},
 			{"伺服器自己寄", with(ntf, func(a *app) { a.sync = true }), nil, never},
 			{"資料庫沒有複本", with(ntf, func(a *app) { a.replicas = 0 }), nil, never},
-			{"跟著流量", app{n: 3, db: "M", replicas: 1, workers: 1, priority: 2}.build(), map[float64]*design.Design{
-				140: app{n: 4, db: "L", replicas: 1, workers: 2, priority: 2}.build(), 250: app{n: 4, db: "L", replicas: 1, workers: 3, priority: 2}.build(), 390: app{n: 5, db: "L", replicas: 1, workers: 2, priority: 2}.build()}, mostly3},
+			{"跟著流量", app{n: 3, db: "M", replicas: 1, workers: 1, priority: 2, ext: 2, dedupe: true}.build(), map[float64]*design.Design{
+				140: app{n: 4, db: "L", replicas: 1, workers: 2, priority: 2, ext: 2, dedupe: true}.build(), 250: app{n: 4, db: "L", replicas: 1, workers: 3, priority: 2, ext: 2, dedupe: true}.build(), 390: app{n: 5, db: "L", replicas: 1, workers: 2, priority: 2, ext: 2, dedupe: true}.build()}, mostly3},
+			{"沒記錄寄過哪些", with(ntf, func(a *app) { a.dedupe = false }), nil, never},
+		},
+		"sale": {
+			{"放滿", sale.build(), nil, always},
+			{"沒有限流", with(sale, func(a *app) { a.gate = false }), nil, never},
+			{"沒記錄扣過哪些款", with(sale, func(a *app) { a.dedupe = false }), nil, never},
+			{"伺服器自己扣款", with(sale, func(a *app) { a.sync = true }), nil, never},
+			{"快取沒有複本", with(sale, func(a *app) { a.cacheReps = 0 }), nil, never},
+			{"庫存只在資料庫扣", with(sale, func(a *app) { a.dbStock = true }), nil, func(won, _ int) bool { return won > 0 }},
+			{"跟著流量", with(sale, func(a *app) { a.n = 2; a.db = "M"; a.workers = 1 }), map[float64]*design.Design{
+				120: with(sale, func(a *app) { a.n = 5; a.workers = 1 }), 245: with(sale, func(a *app) { a.n = 4; a.db = "L"; a.workers = 1 }), 300: with(sale, func(a *app) { a.n = 7; a.workers = 1 }), 425: with(sale, func(a *app) { a.n = 4; a.db = "L"; a.workers = 1 })}, mostly3},
 		},
 	}
 	for id, vs := range cases {
@@ -303,25 +338,38 @@ func TestAsyncClassicsAcrossSeeds(t *testing.T) {
 func TestShardedClassicsStillRewardGrowingWithTraffic(t *testing.T) {
 	t.Parallel()
 	const seeds = 20
-	sharded := func(d *design.Design) *design.Design {
+	sharded := func(d *design.Design, shards int) *design.Design {
 		for i, c := range d.Components {
 			if c.Type == component.Database {
-				d.Components[i].Properties = component.Metadata{"size": "M", "shards": 3}
+				d.Components[i].Properties = component.Metadata{"size": "M", "shards": shards}
 			}
 		}
 		return d
 	}
-	links := func(n int) *design.Design { return sharded(fleet("M", true, slices.Repeat([]string{"L"}, n)...)) }
-	films := func(n int) *design.Design {
-		return sharded(site{n: n, db: "M", ttl: "mid", purge: true, storage: true, cdn: true}.build())
+	fleetOf := func(n, shards int) *design.Design {
+		return sharded(fleet("M", true, slices.Repeat([]string{"L"}, n)...), shards)
 	}
-	for id, v := range map[string]struct {
+	links := func(n int) *design.Design { return fleetOf(n, 4) } // 用雜湊要多一片，分擔檢查重複
+	coded := func(n int) *design.Design {                        // 短碼向發號器領，一次領一批
+		d := fleetOf(n, 3)
+		d.Components = append(d.Components, comp("id", component.IDGenerator, component.Metadata{"batch": 500}))
+		for i := range n {
+			d.Connections = append(d.Connections, conn(fmt.Sprintf("s%d", i+1), "id", ""))
+		}
+		return d
+	}
+	films := func(n int) *design.Design {
+		return sharded(site{n: n, db: "M", ttl: "mid", purge: true, storage: true, cdn: true}.build(), 3)
+	}
+	for name, v := range map[string]struct {
 		start, full *design.Design
 		plan        map[float64]*design.Design
 	}{
-		"tinyurl": {links(2), links(6), map[float64]*design.Design{50: links(3), 140: links(4), 240: links(6)}},
-		"video":   {films(2), films(5), map[float64]*design.Design{50: films(3), 150: films(4), 270: films(5)}},
+		"tinyurl":     {links(2), links(6), map[float64]*design.Design{50: links(3), 140: links(4), 240: links(6)}},
+		"tinyurl 發號器": {coded(2), coded(6), map[float64]*design.Design{50: coded(3), 140: coded(4), 240: coded(6)}},
+		"video":       {films(2), films(5), map[float64]*design.Design{50: films(3), 150: films(4), 270: films(5)}},
 	} {
+		id := strings.Fields(name)[0]
 		three, lean, full := 0, 0.0, math.Inf(1)
 		for seed := range int64(seeds) {
 			play := func(d *design.Design, plan map[float64]*design.Design) *TickResult {
@@ -332,16 +380,18 @@ func TestShardedClassicsStillRewardGrowingWithTraffic(t *testing.T) {
 			if r := play(v.start, v.plan); r.Stars == 3 {
 				three++
 				lean = math.Max(lean, r.Spent)
+			} else {
+				t.Logf("%s seed %d: %s $%.0f sat %.3f %s", name, seed, r.Status, r.Spent, r.OverallSat, r.FailReason)
 			}
 			r := play(v.full, nil)
 			full = math.Min(full, r.Spent)
 			if r.Status != "won" || r.Stars != 2 {
-				t.Errorf("%s 放滿應該兩星，got %s %d★ $%.0f", id, r.Status, r.Stars, r.Spent)
+				t.Errorf("%s 放滿應該兩星，got %s %d★ $%.0f %s", name, r.Status, r.Stars, r.Spent, r.FailReason)
 			}
 		}
-		t.Logf("%s: three %d/%d, lean ≤ $%.0f, full ≥ $%.0f", id, three, seeds, lean, full)
+		t.Logf("%s: three %d/%d, lean ≤ $%.0f, full ≥ $%.0f", name, three, seeds, lean, full)
 		if three < seeds*8/10 {
-			t.Errorf("%s 跟著流量擴充通常要能拿三星，got %d/%d", id, three, seeds)
+			t.Errorf("%s 跟著流量擴充通常要能拿三星，got %d/%d", name, three, seeds)
 		}
 	}
 }

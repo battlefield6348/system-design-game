@@ -14,6 +14,8 @@ const (
 	FaultCDNDown    FaultKind = "cdn_down"     // CDN 節點失效，檔案請求全部打回源站
 	FaultDBCrash    FaultKind = "db_crash"     // 資料庫主機當機；有複本就在 FailoverSec 後接手
 	FaultWorker     FaultKind = "worker_crash" // 一組 Worker 停止服務，工作留在佇列裡
+	FaultIDGen      FaultKind = "id_gen_crash" // 發號器停止服務
+	FaultExtSlow    FaultKind = "ext_slow"     // 外部服務變慢，部分工作做完了卻等不到回應
 )
 
 // 資料庫變慢時的容量與延遲倍率
@@ -36,6 +38,8 @@ var faultTarget = map[FaultKind]component.Type{
 	FaultCDNDown:    component.CDN,
 	FaultDBCrash:    component.Database,
 	FaultWorker:     component.Worker,
+	FaultIDGen:      component.IDGenerator,
+	FaultExtSlow:    component.ExternalAPI,
 }
 
 // activeFault 是某個節點身上正在發生的故障

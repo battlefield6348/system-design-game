@@ -21,6 +21,9 @@ var defaults = map[component.Type]spec{
 	component.MessageQueue:  {0, 5, 50000, 0.03}, // 能送出多少由後面的 Worker 決定
 	component.Worker:        {40, 30, 80, 0.05},
 	component.ObjectStorage: {400, 40, 800, 0.03},
+	component.APIGateway:    {2000, 2, 4000, 0.03},
+	component.IDGenerator:   {1000, 2, 100, 0.02},
+	component.ExternalAPI:   {500, 120, 100, 0.05},
 }
 
 var genericSpec = spec{50, 50, 100, 0.05}
@@ -78,6 +81,7 @@ type Sim struct {
 	faults      map[string]activeFault
 	syncing     map[string]syncing // 正在同步的複本
 	defs        map[string]Profile // 本 tick 出現的請求與工作定義
+	answers     map[string]answer  // 上個 tick 各種內部查詢的結果（見 ask.go）
 	inRPS       map[string]float64 // 上個 tick 各節點的流量（挑故障目標用）
 	ramps       []ramp
 	happySum    float64 // 整場累計：滿意請求數、送出請求數（第三顆星用）
@@ -282,7 +286,18 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			res.Profiles[j.ID] = &ProfileStat{DoneAt: map[component.Type]float64{}}
 		}
 	}
-	for pid, p := range profiles { // 動態牆沒有先推好的部分，讀取時現組比較重
+	for _, p := range slices.Clone(res.ProfileDef) {
+		if a := p.Ask; a != nil && res.Profiles[a.ID] == nil && s.askShare(p) > 0 {
+			profiles[a.ID] = *a
+			res.ProfileDef = append(res.ProfileDef, *a)
+			res.Profiles[a.ID] = &ProfileStat{DoneAt: map[component.Type]float64{}}
+		}
+	}
+	for pid, p := range profiles { // 沒有先推好、先問好的部分，資料庫要多做事
+		if p.Ask != nil && p.PullWeight > 0 {
+			p.PullWeight += (1 - p.PullWeight) * s.askShare(p)
+			profiles[pid] = p
+		}
 		if p.PullJob != "" {
 			p.PullWeight += (1 - p.PullWeight) * s.pushShare(profiles[p.PullJob])
 			profiles[pid] = p
@@ -372,13 +387,18 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if f := s.faultOf(id); f.kind != "" {
 				stat.Fault, stat.FaultLeft = f.kind, f.till-s.t
 				switch f.kind {
-				case FaultCrash, FaultWorker:
+				case FaultCrash, FaultWorker, FaultIDGen:
 					capacity = 0
 				case FaultDBCrash:
 					if replicas > 0 && s.t-f.from > FailoverSec {
 						replicas--
 					} else {
 						lost = 1 / shards
+					}
+				case FaultExtSlow:
+					capacity *= extSlowCapacity
+					for pid := range nodeLat {
+						nodeLat[pid] *= extSlowLatency
 					}
 				case FaultSlowDB:
 					capacity *= slowDBCapacity
@@ -447,6 +467,20 @@ func (s *Sim) Tick(dt float64) *TickResult {
 			if b := bs[pid]; b != nil && b.rps > 0 {
 				lat += b.latSum / b.rps
 			}
+			if p.Bot && c.Type == component.APIGateway {
+				ps.DropRPS += out * botBlocked
+				out *= 1 - botBlocked
+			}
+			if p.Async && stat.Fault == FaultExtSlow { // 做完了卻等不到回應：工作會重來，沒記錄做過就會做兩次
+				late := out * extTimeout
+				drop(pid, late)
+				ps.DupRPS += late * (1 - s.askShare(p))
+				out -= late
+			}
+			if p.Query && c.Type == component.Cache && s.stockLost(c) {
+				ps.DropRPS += out
+				continue
+			}
 			if p.InMemory && c.Type == component.Cache {
 				ps.done(c.Type, out, lat, p)
 				continue
@@ -498,6 +532,13 @@ func (s *Sim) Tick(dt float64) *TickResult {
 					res.Edges = append(res.Edges, EdgeFlow{From: id, To: e.ToID, Profile: p.ID, RPS: r})
 				}
 			}
+			if to := s.asks(id, p); len(to) > 0 {
+				times, fail, wait := s.ask(p, to[0].ToID, out)
+				res.Profiles[p.Ask.ID].OfferedRPS += out * times
+				send(*p.Ask, out*times, 0)
+				drop(pid, out*fail)
+				out, lat = out*(1-fail), lat+wait
+			}
 			send(p, out, lat)
 			if j := p.Job; j != nil && c.Type == component.WebServer && (!p.JobOptional || s.offloads(id, *j)) {
 				res.Profiles[j.ID].OfferedRPS += out * p.Fan
@@ -512,6 +553,9 @@ func (s *Sim) Tick(dt float64) *TickResult {
 		if ps.DoneRPS > 0 {
 			ps.AvgLatencyMS = ps.latSum / ps.DoneRPS
 		}
+	}
+	if dt > 0 {
+		s.remember(res)
 	}
 	s.grow(res, dt)
 	s.spent += res.CostPerSec * dt
@@ -583,6 +627,9 @@ func (s *Sim) grow(res *TickResult, dt float64) {
 	g := s.level.Growth
 	var happyAll, offeredAll float64
 	for i := range s.traffic {
+		if s.traffic[i].Profile.Bot {
+			continue
+		}
 		ps := res.Profiles[s.traffic[i].Profile.ID]
 		happy, unhappy := ps.DoneRPS, ps.DropRPS
 		if g != nil && ps.AvgLatencyMS > g.SlowMS {

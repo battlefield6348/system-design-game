@@ -22,10 +22,11 @@ func isWorkerSide(t component.Type) bool {
 func (s *Sim) route(from string, p Profile) []design.Connection {
 	var jobs, storage, rest []design.Connection
 	for _, e := range s.out[from] {
-		if !matches(e.TrafficType, p) {
+		t := s.comps[e.ToID].Type
+		if !matches(e.TrafficType, p) || !isWorkerSide(t) && !only(p, t) {
 			continue
 		}
-		switch t := s.comps[e.ToID].Type; {
+		switch {
 		case isWorkerSide(t):
 			jobs = append(jobs, e)
 		case t == component.ObjectStorage:
@@ -57,19 +58,7 @@ func (s *Sim) offloads(from string, p Profile) bool {
 
 // pushShare：有多少比例的伺服器把工作 p 交出去做（動態牆：先推好的比例，其餘在讀取時現組）
 func (s *Sim) pushShare(p Profile) float64 {
-	var servers, on float64
-	for id, c := range s.comps {
-		if c.Type == component.WebServer {
-			servers++
-			if s.offloads(id, p) {
-				on++
-			}
-		}
-	}
-	if servers == 0 {
-		return 0
-	}
-	return on / servers
+	return s.shareOf(component.WebServer, func(id string) bool { return s.offloads(id, p) })
 }
 
 // weight 是一個請求在伺服器、Worker 與資料庫上抵幾個一般請求

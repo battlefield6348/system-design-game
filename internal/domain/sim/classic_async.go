@@ -21,8 +21,9 @@ var (
 	readStar   = Profile{ID: "read_star", Name: "看名人動態", Path: "/star", Cacheable: true, Hot: 0.8, Method: "GET"}
 	uploadMP4  = Profile{ID: "upload", Name: "上傳影片", Path: "/uploads", Static: true, Write: true, Weight: 4, Method: "POST", Job: &transcode, Fan: 3, SyncMS: 8000}
 	transcode  = Profile{ID: "transcode", Name: "轉檔", Path: "/transcode", Static: true, Write: true, Async: true, Weight: 8, Method: "JOB"}
-	sendOTP    = Profile{ID: "send_otp", Name: "寄驗證碼", Path: "/send/otp", Write: true, Async: true, Method: "JOB"}
-	sendPromo  = Profile{ID: "send_promo", Name: "寄活動信", Path: "/send/promo", Write: true, Async: true, Method: "JOB"}
+	sendOTP    = Profile{ID: "send_otp", Name: "寄驗證碼", Path: "/send/otp", Write: true, Async: true, To: []component.Type{component.ExternalAPI}, Ask: &checkSent, Method: "JOB"}
+	sendPromo  = Profile{ID: "send_promo", Name: "寄活動信", Path: "/send/promo", Write: true, Async: true, To: []component.Type{component.ExternalAPI}, Ask: &checkSent, Method: "JOB"}
+	checkSent  = Profile{ID: "check_sent", Name: "查有沒有寄過", Path: "/sent", Write: true, InMemory: true, Query: true, To: []component.Type{component.Cache, component.Database}, Method: "ASK"}
 	askOTP     = Profile{ID: "ask_otp", Name: "要求驗證碼", Path: "/otp", Write: true, Method: "POST", Job: &sendOTP, Fan: 1, SyncMS: 1500}
 	startPromo = Profile{ID: "start_promo", Name: "發起群發", Path: "/campaigns", Write: true, Method: "POST", Job: &sendPromo, Fan: 400, SyncMS: 1500}
 	readInbox  = Profile{ID: "read_inbox", Name: "看通知匣", Path: "/inbox", Cacheable: true, Method: "GET"}
@@ -101,14 +102,16 @@ func notifications() *Level {
 		DurationSec: 540, GraceSec: 15, StarCost: 1050, StarSat: 0.98,
 		Growth:     &Growth{PerHappy: 0.00003, PerUnhappy: 0.005, SlowMS: 800},
 		Components: allComponents, Cluster: true,
-		random: incidents(FaultCrash, FaultSlowDB, FaultDBCrash, FaultWorker),
+		random: incidents(FaultCrash, FaultExtSlow, FaultDBCrash, FaultWorker),
 		Events: []Event{
-			{AtSec: 0, Message: "通知服務上線：使用者登入時要收驗證碼，平常會看通知匣。", Traffic: mix(5, 40), Add: []Rule{
+			{AtSec: 0, Message: "通知服務上線：使用者登入時要收驗證碼，平常會看通知匣。信要交給外部的寄信商寄。", Traffic: mix(5, 40), Add: []Rule{
 				MaxDropRate("ask_ok", "要求驗證碼不可遺失（丟棄率 < 0.1%）", askOTP.ID, 0.1),
 				MaxLatency("ask_fast", "要求驗證碼要在 500ms 內回應", askOTP.ID, 500),
 				MustCompleteAt("ask_saved", "驗證碼必須寫進資料庫", askOTP.ID, component.Database),
 				JobWithin("otp_fast", "驗證碼要在 5 秒內寄出", sendOTP.ID, 5),
 				MaxDropRate("otp_ok", "驗證碼不可漏寄（丟棄率 < 0.1%）", sendOTP.ID, 0.1),
+				MustCompleteAt("otp_sent", "驗證碼要由外部服務（寄信商）寄出", sendOTP.ID, component.ExternalAPI),
+				MaxDuplicate("otp_once", "驗證碼不可重複寄（< 1%）", sendOTP.ID, 1),
 				MaxDropRate("inbox_ok", "通知匣丟棄率 < 1%", readInbox.ID, 1),
 				MustCompleteAt("inbox_found", "通知匣要從快取或資料庫取得", readInbox.ID, component.Cache, component.Database),
 			}},
@@ -117,6 +120,8 @@ func notifications() *Level {
 				Traffic: []Traffic{{startPromo, 0.2}}, Add: []Rule{
 					JobWithin("promo_done", "活動信要在 90 秒內寄完", sendPromo.ID, 90),
 					MaxDropRate("promo_ok", "活動信不可漏寄（丟棄率 < 0.1%）", sendPromo.ID, 0.1),
+					MustCompleteAt("promo_sent", "活動信要由外部服務（寄信商）寄出", sendPromo.ID, component.ExternalAPI),
+					MaxDuplicate("promo_once", "活動信不可重複寄（< 1%）", sendPromo.ID, 1),
 				}},
 			{AtSec: 260, Message: "週年慶，活動信暴增！", Forecast: "週年慶快到了，活動信會變成好幾倍，持續一分鐘。", LeadSec: 40, Traffic: []Traffic{{startPromo, 0.8}}},
 			{AtSec: 330, Message: "週年慶的信發完了。", Traffic: []Traffic{{startPromo, -0.8}}},

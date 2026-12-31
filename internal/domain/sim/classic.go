@@ -9,11 +9,13 @@ import (
 // 經典題：所有元件全開，突發事件每場隨機。規劃見 DESIGN_MODES.md。
 
 // allComponents 是引擎目前支援的所有元件；新元件做好後加在這裡，每道經典題同步開放
-var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage, component.MessageQueue, component.Worker}
+var allComponents = []component.Type{component.TrafficSource, component.LoadBalancer, component.WebServer, component.Cache, component.Database, component.CDN, component.ObjectStorage, component.MessageQueue, component.Worker, component.APIGateway, component.IDGenerator, component.ExternalAPI}
 
 var (
 	redirect   = Profile{ID: "redirect", Name: "跳轉", Path: "/{code}", Cacheable: true, Method: "GET"}
-	createLink = Profile{ID: "create_link", Name: "建立短網址", Path: "/links", Write: true, Method: "POST"}
+	createLink = Profile{ID: "create_link", Name: "建立短網址", Path: "/links", Write: true, Method: "POST", Ask: &newCode, PullWeight: 1.5}
+	// 沒有發號器就用雜湊產生短碼：每次都要先查有沒有重複，撞到再重試，資料庫負擔較重
+	newCode = Profile{ID: "new_code", Name: "領短碼", Path: "/ids", Write: true, Query: true, To: []component.Type{component.IDGenerator}, Method: "ASK"}
 )
 
 // Randomize 依種子排定這一場的隨機事件；沒有隨機事件的關卡不變
@@ -40,6 +42,8 @@ var faultText = map[FaultKind]string{
 	FaultCDNDown:    "☄️ CDN 節點失效，影片請求全部打回源站！",
 	FaultDBCrash:    "☄️ 資料庫主機當機了！沒有複本的話，那一片資料暫時讀寫都不行。",
 	FaultWorker:     "☄️ 一組 Worker 當機了！",
+	FaultIDGen:      "☄️ 發號器當機了！要向它領號碼的請求暫時做不了。",
+	FaultExtSlow:    "☄️ 外部服務變慢，有些工作做完了卻等不到回應，只好重來！",
 }
 
 // incidentsOf 讓流量暴增和 kinds 裡的故障各出現一次，順序、時間、規模、目標隨機。
@@ -68,11 +72,11 @@ func tinyURL() *Level {
 		return []Traffic{{Profile: redirect, RPS: get}, {Profile: createLink, RPS: post}}
 	}
 	return &Level{
-		ID: "tinyurl", Mode: Classic, Title: "短網址", Summary: "跳轉的讀取遠多於建立的寫入。撐過四種隨機突發事件。",
-		DurationSec: 480, GraceSec: 15, StarCost: 520, StarSat: 0.98, // 資料庫分片、跟著流量擴充 ≈ $471；一開始就放滿 ≈ $571
+		ID: "tinyurl", Mode: Classic, Title: "短網址", Summary: "跳轉的讀取遠多於建立的寫入。短碼要自己算，還是向發號器領？",
+		DurationSec: 540, GraceSec: 15, StarCost: 620, StarSat: 0.98, // 資料庫分片、跟著流量擴充：發號器 ≈ $553、雜湊 ≈ $585；一開始就放滿 ≥ $653
 		Growth:     &Growth{PerHappy: 0.00005, PerUnhappy: 0.005, SlowMS: 500},
 		Components: allComponents, Cluster: true,
-		random: incidents(FaultCrash, FaultSlowDB, FaultCacheFlush),
+		random: incidents(FaultCrash, FaultSlowDB, FaultCacheFlush, FaultIDGen),
 		Events: []Event{
 			{AtSec: 0, Message: "短網址服務上線：有人建立短網址，更多人點它跳轉。", Traffic: links(40, 3), Add: []Rule{
 				MaxDropRate("redirect_ok", "跳轉丟棄率 < 1%", redirect.ID, 1),

@@ -14,16 +14,16 @@ const RETURN_HOP_SEC = 0.15;
 const MIN_INSIDE_SEC = 0.2; // 在節點內處理的最短顯示時間（純視覺，讓「進入節點」看得見）
 const RETURN_INSIDE_SEC = 0.1;
 
-const TYPE_LABEL = { TRAFFIC_SOURCE: '使用者', LOAD_BALANCER: '負載平衡器', WEB_SERVER: '伺服器', CACHE: '快取', DATABASE: '資料庫', CDN: 'CDN', OBJECT_STORAGE: '物件儲存', MESSAGE_QUEUE: '佇列', WORKER: 'Worker' };
+const TYPE_LABEL = { TRAFFIC_SOURCE: '使用者', LOAD_BALANCER: '負載平衡器', WEB_SERVER: '伺服器', CACHE: '快取', DATABASE: '資料庫', CDN: 'CDN', OBJECT_STORAGE: '物件儲存', MESSAGE_QUEUE: '佇列', WORKER: 'Worker', API_GATEWAY: '限流閘道', ID_GENERATOR: '發號器', EXTERNAL_API: '外部服務' };
 // 預設擺位：流向由左到右，本關沒有的元件不留空欄；同類第 n 台上下交錯排開
-const COLUMNS = [['TRAFFIC_SOURCE'], ['CDN'], ['LOAD_BALANCER'], ['WEB_SERVER'], ['CACHE', 'OBJECT_STORAGE', 'MESSAGE_QUEUE'], ['DATABASE', 'WORKER']];
-const TYPE_Y = { CACHE: -110, OBJECT_STORAGE: 190, MESSAGE_QUEUE: 390, WORKER: 200 };
+const COLUMNS = [['TRAFFIC_SOURCE'], ['CDN', 'API_GATEWAY'], ['LOAD_BALANCER'], ['WEB_SERVER'], ['CACHE', 'OBJECT_STORAGE', 'MESSAGE_QUEUE', 'ID_GENERATOR'], ['DATABASE', 'WORKER'], ['EXTERNAL_API']];
+const TYPE_Y = { CACHE: -110, OBJECT_STORAGE: 190, MESSAGE_QUEUE: 390, WORKER: 200, API_GATEWAY: 200, ID_GENERATOR: -300, EXTERNAL_API: 200 };
 const BACKGROUND = ['MESSAGE_QUEUE', 'WORKER']; // 處理背景工作的元件，只往下排，不和上面的資料庫、快取搶位置
 const rowOf = (type, n) => (TYPE_Y[type] ?? 0) + (BACKGROUND.includes(type) ? (n - 1) * 190 : Math.ceil((n - 1) / 2) * 200 * (n % 2 ? 1 : -1));
 const columnOf = (type, open) => COLUMNS.filter((c) => c.some((t) => open.includes(t))).findIndex((c) => c.includes(type));
 // 請求球顏色依 HTTP 方法（色相沿用業界慣例：GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅）
 const METHOD_COLOR = { GET: '#5b8df0', POST: '#3fae7c', PUT: '#ef9a45', PATCH: '#36b0ba', DELETE: '#e96763' };
-const colorOf = (p) => (p.async ? '#b0793f' : p.static && !p.write ? '#a07be0' : METHOD_COLOR[p.method] ?? MUTED); // 圖片、影片另外用紫色，和一般讀取分開
+const colorOf = (p) => (p.query ? '#8d8a99' : p.async ? '#b0793f' : p.static && !p.write ? '#a07be0' : METHOD_COLOR[p.method] ?? MUTED); // 圖片、影片另外用紫色，和一般讀取分開
 const BALL_R = 6; // 球半徑（流程圖座標）
 const LOST = ACCENT; // 被丟棄的球
 const GRAVITY = 900;
@@ -72,6 +72,9 @@ const PARTS = [
   { type: 'OBJECT_STORAGE', prefix: 'o', name: '物件儲存', price: 0.03 },
   { type: 'MESSAGE_QUEUE', prefix: 'q', name: '佇列', price: 0.03 },
   { type: 'WORKER', prefix: 'w', name: 'Worker', price: 0.02 },
+  { type: 'API_GATEWAY', prefix: 'g', name: '限流閘道', price: 0.03 },
+  { type: 'ID_GENERATOR', prefix: 'id', name: '發號器', price: 0.02 },
+  { type: 'EXTERNAL_API', prefix: 'x', name: '外部服務', price: 0.05 },
 ];
 // 資料庫只能放一組；要更多台就點它加複本、分片（levelInfo.cluster 才開放）
 const isFull = (type, placed) => type === 'DATABASE' && placed.some((x) => x.type === type);
@@ -97,7 +100,7 @@ function Tray({ parts, placed, onAdd }) {
   );
 }
 
-const FAULT_LABEL = { crash: '當機', slow_db: '變慢', cache_flush: '快取回填中', cdn_down: '失效', db_crash: '主機當機', worker_crash: '當機' };
+const FAULT_LABEL = { crash: '當機', slow_db: '變慢', cache_flush: '快取回填中', cdn_down: '失效', db_crash: '主機當機', worker_crash: '當機', id_gen_crash: '當機', ext_slow: '變慢' };
 const CLUSTER = [['shards', '分片', 1, 8, '資料拆到幾片，讀寫都分散；熱門資料仍擠在同一片。改分片要搬資料，會停機'], ['replicas', '複本', 0, 5, '每片多幾份拷貝，分擔讀取，主機掛了能接手；寫入不會變快，忙碌時會讀到舊資料']]; // 上限與 cluster.go 同步
 function GlyphNode({ id, data, selected }) {
   const s = data.stat;
@@ -105,7 +108,7 @@ function GlyphNode({ id, data, selected }) {
   const g = geo(data.type, data.size);
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => updateNodeInternals(id), [id, g.w, g.h, updateNodeInternals]); // 換規格後接點位置變了，要請 React Flow 重新量測
-  const dead = s?.fault === 'crash' || s?.fault === 'worker_crash' || (s?.fault === 'db_crash' && !data.replicas && !(data.shards > 1));
+  const dead = s?.fault === 'crash' || s?.fault === 'worker_crash' || s?.fault === 'id_gen_crash' || (s?.fault === 'db_crash' && !data.replicas && !(data.shards > 1));
   const copies = (data.shards ?? 1) * (1 + (data.replicas ?? 0));
   const down = (data.instances?.length > 0 && data.instances.every((m) => m.deploy_left > 0)) || s?.down_left > 0 || dead;
   // 拉管線：直接從機器圖形拖到別的元件身上放開（整個圖形就是出口）；移動元件改拖下方標籤
@@ -139,6 +142,10 @@ function GlyphNode({ id, data, selected }) {
           {data.ttl && Object.entries(TTLS).map(([k, v]) => (
             <button key={k} onClick={() => data.onTtl(k)} aria-pressed={data.ttl === k} title={`內容保存 ${v.sec} 秒，命中率約 ${v.hit}%；保存越久，更新後讀到舊內容的時間越長`}
               style={{ padding: '4px 9px', borderRadius: 9, border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700, background: data.ttl === k ? INK : PANEL, color: data.ttl === k ? BG : INK }}>{v.name}</button>
+          ))}
+          {data.batch && Object.entries(BATCHES).map(([n, name]) => (
+            <button key={n} onClick={() => data.onBatch(+n)} aria-pressed={data.batch === +n} title={+n > 1 ? `伺服器一次領 ${n} 個號碼慢慢用，發號器短暫當機也撐得住；號碼不會照時間連續` : '每個請求都來領一次號碼；發號器當機就做不了'}
+              style={{ padding: '4px 9px', borderRadius: 9, border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 700, background: data.batch === +n ? INK : PANEL, color: data.batch === +n ? BG : INK }}>{name}</button>
           ))}
           {data.shards !== undefined && CLUSTER.map(([key, name, min, max, tip]) => (
             <span key={key} title={tip} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap', padding: '0 4px', fontSize: 12 }}>{name}
@@ -251,6 +258,7 @@ const DB_SIZES = { S: { qps: 15, cost: 0.032 }, M: { qps: 60, cost: 0.08 }, L: {
 const SIZE_TABLE = { WEB_SERVER: SIZES, DATABASE: DB_SIZES, WORKER: SIZES }; // 可選規格的元件
 // 快取保存時間（與 internal/domain/sim/content.go 的 ttls 同步）
 const TTLS = { short: { name: '短', sec: 5, hit: 60 }, mid: { name: '中', sec: 20, hit: 80 }, long: { name: '長', sec: 60, hit: 95 } };
+const BATCHES = { 1: '逐次領', 500: '整批領' }; // 發號器一次給幾個號碼
 const tierOf = (code, pid) => code?.[pid] ?? 'low';
 const sameCode = (a, b) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].every((k) => tierOf(a, k) === tierOf(b, k));
 const loadOf = (s) => (s && s.max_queue ? Math.min(1, Math.max(s.backlog / s.max_queue, s.capacity ? s.in_rps / s.capacity : 0)) : 0);
@@ -289,6 +297,9 @@ const COMPONENT_HELP = {
   OBJECT_STORAGE: ['物件儲存', '便宜地存放圖片和影片。從 CDN、負載平衡器或伺服器接過去，圖片和影片會自動往這裡走，其他請求不會進來。'],
   DATABASE: ['資料庫', '永久保存資料，寫入的請求要送到這裡才算完成。'],
   MESSAGE_QUEUE: ['佇列', '把慢工作先排隊，讓使用者不用等。從伺服器接到佇列，再接到 Worker。流量暴增時工作只會等久一點，不會丟失；沒做成功的會回到佇列重做。可以放兩條佇列，點管線標籤選各自放行哪種工作，急件就不會排在大量工作後面。'],
+  API_GATEWAY: ['限流閘道', '放在使用者後面的第一站，認出短時間內狂送請求的機器人，擋掉九成。真正的使用者不受影響。'],
+  ID_GENERATOR: ['發號器', '發出絕不重複的號碼。從伺服器接過去，短網址就不必再向資料庫檢查短碼有沒有重複；但它當機時就領不到號碼。點它可以改成整批領：伺服器先領 500 個放著用，撐得過短暫當機。'],
+  EXTERNAL_API: ['外部服務', '別家公司的服務，例如寄信商、金流商，從 Worker 或伺服器接過去。它又慢又不受你控制：變慢時，有些工作明明做完了卻等不到回應，重做就會寄兩封信、扣兩次款。把 Worker 也接到快取或資料庫，它會先查有沒有做過，就不會重複。'],
   WORKER: ['Worker', '在背景把佇列裡的工作做完。佇列後面可以接很多組，越多組消化越快。工作做完若要保存，再從 Worker 接到快取、資料庫或物件儲存。伺服器也能直接接 Worker，但忙不過來時工作會丟失。'],
 };
 function Help({ components, cluster, onClose }) {
@@ -306,13 +317,14 @@ function Help({ components, cluster, onClose }) {
         {row('請求球', '每顆球是一個請求，顏色代表 HTTP 方法（GET 藍、POST 綠、PUT 橘、PATCH 青、DELETE 紅），圖片和影片是紫色。紅色虛線圈是被丟棄的請求。')}
         {row('使用者', '所有請求都從最左邊的使用者送出，再沿管線送進系統；沒接管線的請求會直接丟失。')}
         {row('元件', '從下方的元件列把元件拖進畫布放置，或點一下放到預設位置，除了資料庫只能放一組，其他都可以放很多台。點一下畫布上的元件可以換規格或移除（也可以按 Backspace）。')}
-        {row('管線', '按住元件圖形拖到另一個元件放開即可建立。使用者、快取只有一個出口，伺服器、Worker 和 CDN 每種目的地各一條；負載平衡器和佇列能一對多，伺服器也能接多條佇列；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。滑到管線上會出現標籤，決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
+        {row('管線', '按住元件圖形拖到另一個元件放開即可建立。使用者、限流閘道、快取只有一個出口，伺服器、Worker 和 CDN 每種目的地各一條；負載平衡器和佇列能一對多，伺服器也能接多條佇列；超過時新管線會取代舊的。要移動元件請拖它下方的名稱。滑到管線上會出現標籤，決定這條管線放行哪些請求（全部／讀／寫）；拖曳中點可調整曲線；按 × 或雙擊管線刪除。')}
         {components.filter((c) => COMPONENT_HELP[c]).map((c) => row(...COMPONENT_HELP[c]))}
         {cluster && row('複本', '點資料庫或快取可以增加複本：每份都有一樣的資料，一起分擔讀取，主機掛掉約 5 秒後由複本接手。寫入每份都要做，所以不會變快；忙碌時複本會落後，讀到舊資料。新複本要先同步 8 秒。')}
         {cluster && row('分片', '把資料拆到多台，讀取和寫入都分散，一台掛掉也只影響那一片。但大家都看同一筆熱門資料時，壓力全在同一片，這時要靠複本或快取。更改分片數要停機搬資料。費用是單台 × 分片數 ×（1 + 複本數）。')}
         {components.includes('MESSAGE_QUEUE') && row('背景工作', '有些請求會帶出額外的工作，例如寄信、轉檔、推送給粉絲，用棕色的球表示。伺服器沒接佇列或 Worker 時要自己當場做完，使用者得一直等；動態牆例外，沒接時不會先推送，改成讀取時才現組，資料庫負擔較重。')}
+        {components.includes('ID_GENERATOR') && row('內部查詢', '有些請求要先問到答案才能繼續，用灰色的球表示：領短碼、扣庫存、查有沒有做過。問不到，請求就失敗。搶購時，伺服器接到快取的管線放行寫入，庫存就會先在快取扣，資料庫輕鬆很多；但快取清空時庫存也會不見，要靠複本接手。')}
         {row('機器規格', '伺服器、資料庫和 Worker 各自選 S／M／L／XL，決定每秒可處理的請求數與每秒成本。遊戲開始後換規格，那台機器要停機重啟；新增的也要 8 秒開機。')}
-        {row('突發事件', '流量暴增、伺服器當機、資料庫變慢、快取清空、CDN 失效、資料庫主機或 Worker 當機。受影響的元件下方會顯示紅色標籤與剩餘秒數，時間到自動恢復。有些事件沒有預告，平常就要留備援。')}
+        {row('突發事件', '流量暴增、伺服器當機、資料庫變慢、快取清空、CDN 失效、資料庫主機、Worker 或發號器當機、外部服務變慢。受影響的元件下方會顯示紅色標籤與剩餘秒數，時間到自動恢復。有些事件沒有預告，平常就要留備援。')}
         {row('重寫程式碼', '左側每類請求旁的「↑中 $4」按鈕：花錢提升某類請求的處理效率；新版本要點機器下方的版本標籤部署才會生效，部署期間該台機器不接流量。')}
         {row('數據', '完成／丟棄／延遲是每類請求的狀況；滿意度影響之後的人潮成長；成本是每秒花費，已花是累計。')}
         {row('預告', '重大事件發生前，左側會出現預告並倒數；事件帶來的流量會在幾十秒內慢慢爬升。遊戲不會自己暫停。')}
@@ -328,7 +340,7 @@ function Help({ components, cluster, onClose }) {
 
 // 元件由玩家從托盤放置（同類可以很多台），管線由玩家自己拉；被移除的元件連帶移除它的管線
 function buildDesign(parts, conns) {
-  const comps = [{ id: 'u', type: 'TRAFFIC_SOURCE' }, ...parts.map((pt) => ({ id: pt.id, type: pt.type, properties: { ...(pt.size && { size: pt.size }), ...(pt.ttl && { ttl: pt.ttl }), ...(pt.shards && { shards: pt.shards, replicas: pt.replicas }) } }))];
+  const comps = [{ id: 'u', type: 'TRAFFIC_SOURCE' }, ...parts.map((pt) => ({ id: pt.id, type: pt.type, properties: { ...(pt.size && { size: pt.size }), ...(pt.ttl && { ttl: pt.ttl }), ...(pt.batch && { batch: pt.batch }), ...(pt.shards && { shards: pt.shards, replicas: pt.replicas }) } }))];
   const ids = new Set(comps.map((c) => c.id));
   return { id: 'proto', components: comps, connections: conns.filter((c) => ids.has(c.from_id) && ids.has(c.to_id)) };
 }
@@ -360,7 +372,7 @@ function Inner() {
     if (at) dropAt.current[id] = at;
     setParts((ps) => {
       const same = ps.filter((x) => x.type === pt.type);
-      return [...ps, { id, type: pt.type, n: Math.max(0, ...same.map((x) => x.n)) + 1, size: SIZE_TABLE[pt.type] ? 'S' : undefined, ttl: pt.type === 'CACHE' ? 'mid' : undefined,
+      return [...ps, { id, type: pt.type, n: Math.max(0, ...same.map((x) => x.n)) + 1, size: SIZE_TABLE[pt.type] ? 'S' : undefined, ttl: pt.type === 'CACHE' ? 'mid' : undefined, batch: pt.type === 'ID_GENERATOR' ? 1 : undefined,
         ...(levelInfo?.cluster && ['DATABASE', 'CACHE'].includes(pt.type) && { shards: 1, replicas: 0 }) }];
     });
   };
@@ -373,10 +385,12 @@ function Inner() {
     if (source === target || target === 'u' || conns.some((c) => c.from_id === source && c.to_id === target)) return; // 入口只出不進
     const typeOf = (id) => (id === 'u' ? 'TRAFFIC_SOURCE' : parts.find((x) => x.id === id)?.type);
     const src = typeOf(source), dst = typeOf(target);
-    if (src === 'DATABASE' || src === 'OBJECT_STORAGE') { setErr(`${TYPE_LABEL[src]}是終點，不能再往外接`); return; }
+    if (['DATABASE', 'OBJECT_STORAGE', 'ID_GENERATOR', 'EXTERNAL_API'].includes(src)) { setErr(`${TYPE_LABEL[src]}是終點，不能再往外接`); return; }
     if (src === 'MESSAGE_QUEUE' && dst !== 'WORKER') { setErr('佇列後面要接 Worker'); return; }
     if (dst === 'MESSAGE_QUEUE' && src !== 'WEB_SERVER') { setErr('佇列要從伺服器接過來'); return; }
     if (dst === 'WORKER' && !['WEB_SERVER', 'MESSAGE_QUEUE'].includes(src)) { setErr('Worker 要從佇列或伺服器接過來'); return; }
+    if (dst === 'ID_GENERATOR' && src !== 'WEB_SERVER') { setErr('發號器要從伺服器接過來'); return; }
+    if (dst === 'EXTERNAL_API' && !['WEB_SERVER', 'WORKER'].includes(src)) { setErr('外部服務要從 Worker 或伺服器接過來'); return; }
     // 出口限制：負載平衡器和背景工作能一對多；伺服器、Worker、CDN 每種目的地各一條（例如同時接快取和資料庫）；其他只有一個出口。超過就由新管線取代舊的
     const replaced = (c) => c.from_id === source && src !== 'LOAD_BALANCER' && !BACKGROUND.includes(dst) && (!['WEB_SERVER', 'WORKER', 'CDN'].includes(src) || typeOf(c.to_id) === dst);
     const kept = design.connections.filter((c) => !replaced(c));
@@ -468,7 +482,7 @@ function Inner() {
         ...n, data: {
           stat, type, size: pt?.size, sizes: SIZE_TABLE[type], label: TYPE_LABEL[type] + (many ? ` ${pt.n}` : ''),
           shards: pt?.shards, replicas: pt?.replicas, onCluster: (prop) => setProp(n.id, prop),
-          ttl: pt?.ttl, onSize: (size) => setProp(n.id, { size }), onTtl: (ttl) => setProp(n.id, { ttl }), onRemove: () => removePart(n.id),
+          ttl: pt?.ttl, onSize: (size) => setProp(n.id, { size }), onTtl: (ttl) => setProp(n.id, { ttl }), batch: pt?.batch, onBatch: (batch) => setProp(n.id, { batch }), onRemove: () => removePart(n.id),
           instances: stat?.instances, latest: ui?.code, profiles: ui?.profile_def ?? [],
           onDeploy: (idx) => setErr(window.goSimDeploy(n.id, JSON.stringify(idx)) ?? ''),
         },
@@ -669,18 +683,19 @@ function Inner() {
         const waiting = {}; // 每條佇列門口畫出來的球數
         for (const d of dots) if (d.job && d.state === 'queue') waiting[d.at] = (waiting[d.at] ?? 0) + 1;
         res.scale = Math.max(1, Math.ceil((totalRps * 3) / MAX_DOTS));
-        for (const e of res.edges) { // 背景工作從伺服器冒出來，不是使用者送的
+        for (const e of res.edges) { // 背景工作從伺服器冒出來、內部查詢從發問的元件冒出來，不是使用者送的
           const p = res.profile_def.find((x) => x.id === e.profile);
-          if (!p.async || res.nodes.find((n) => n.id === e.from)?.type !== 'WEB_SERVER') continue;
+          const from = res.nodes.find((n) => n.id === e.from)?.type;
+          if (!(p.async && from === 'WEB_SERVER') && !(p.query && ['WEB_SERVER', 'WORKER'].includes(from))) continue;
           const key = `${e.from}|${e.to}|${p.id}`;
           spawnAcc[key] = (spawnAcc[key] ?? 0) + (e.rps * dt) / res.scale;
           while (spawnAcc[key] >= 1) {
             spawnAcc[key] -= 1;
-            if ((waiting[e.to] ?? 0) < MAX_WAITING) dots.push({ profile: p.id, job: true, born: res.t, color: colorOf(p), path: [e.from], returning: false, jitter: Math.random(), state: 'hop', from: e.from, to: e.to, t: -Math.random() * MIN_INSIDE_SEC });
+            if ((waiting[e.to] ?? 0) < MAX_WAITING) dots.push({ profile: p.id, job: p.async, born: res.t, color: colorOf(p), path: [e.from], returning: false, jitter: Math.random(), state: 'hop', from: e.from, to: e.to, t: -Math.random() * MIN_INSIDE_SEC });
           }
         }
         for (const p of res.profile_def ?? []) {
-          if (p.async) continue;
+          if (p.async || p.query) continue;
           spawnAcc[p.id] = (spawnAcc[p.id] ?? 0) + (res.profiles[p.id].offered_rps * dt) / res.scale;
           while (spawnAcc[p.id] >= 1) {
             spawnAcc[p.id] -= 1;
@@ -820,7 +835,7 @@ function Inner() {
   const okCount = (ui?.rules ?? []).filter((r) => r.ok).length;
 
   const pct = ui ? Math.round(ui.satisfaction * 100) : 100;
-  const totalRps = (ui?.profile_def ?? []).reduce((a, p) => a + (p.async ? 0 : ui.profiles[p.id].offered_rps), 0);
+  const totalRps = (ui?.profile_def ?? []).reduce((a, p) => a + (p.async || p.query ? 0 : ui.profiles[p.id].offered_rps), 0);
   const satColor = pct > 95 ? OK : pct > 70 ? WARN : ACCENT;
 
   return (
@@ -829,7 +844,7 @@ function Inner() {
       <div ref={wrapRef} onPointerDownCapture={pickDot} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/sdg-part')) e.preventDefault(); }} onDrop={dropPart}
         style={{ position: 'absolute', inset: 0 }}>
         <ReactFlow nodes={liveNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={handleNodesChange}
-          onConnect={onConnect} connectOnClick={false} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: HI, strokeWidth: 4, strokeDasharray: '2 9', strokeLinecap: 'round' }} fitView fitViewOptions={FIT} proOptions={{ hideAttribution: true }}>
+          onConnect={onConnect} connectOnClick={false} connectionRadius={100} connectionMode="loose" onEdgeDoubleClick={(_, e) => removeConn(e.id)} connectionLineStyle={{ stroke: HI, strokeWidth: 4, strokeDasharray: '2 9', strokeLinecap: 'round' }} minZoom={0.35} fitView fitViewOptions={FIT} proOptions={{ hideAttribution: true }}>
           <Background color="#e3d8c8" gap={28} size={2} />
         </ReactFlow>
         <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
@@ -870,15 +885,15 @@ function Inner() {
               return (
                 <div key={p.id} style={{ marginTop: 10 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600 }}><span style={{ width: 10, height: 10, borderRadius: 5, background: colorOf(p) }} />{p.name}
-                    {!p.async && <button className="g-btn" style={{ marginLeft: 'auto', padding: '2px 9px', fontSize: 12 }} disabled={!up || over}
+                    {!p.async && !p.query && !p.bot && <button className="g-btn" style={{ marginLeft: 'auto', padding: '2px 9px', fontSize: 12 }} disabled={!up || over}
                       aria-label={`重寫「${p.name}」的程式碼`} title={up ? `重寫程式碼：請${TIERS[up].name}處理「${p.name}」，速度更快，買完要部署` : '已是最好的程式碼'}
                       onClick={() => setErr(window.goSimBuyCode(p.id, up) ?? '')}>
                       {up ? `↑${TIERS[up].short} $${TIERS[up].price - TIERS[cur].price}` : `${TIERS[cur].short} ✓`}
                     </button>}
                   </div>
-                  <div style={{ ...caption, fontFamily: MONO, fontSize: 11 }}>{p.async ? '背景工作' : `${p.method} ${p.path}`}{p.job && ` · 每個帶出 ${p.fan} 份`}</div>
+                  <div style={{ ...caption, fontFamily: MONO, fontSize: 11 }}>{p.query ? '內部查詢' : p.async ? '背景工作' : `${p.method} ${p.path}`}{p.job && ` · 每個帶出 ${p.fan} 份`}</div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', margin: '3px 0 0', fontSize: 13 }}>
-                    {[['完成', `${s.done_rps.toFixed(0)}/s`], ['丟棄', `${s.drop_rps.toFixed(1)}/s`, s.drop_rps > 0.01 && ACCENT], p.async ? ['等待', s.wait_ms >= 999000 ? '沒人做' : `${((s.wait_ms ?? 0) / 1000).toFixed(1)}s`, s.wait_ms >= 999000 && ACCENT] : ['延遲', `${s.avg_latency_ms.toFixed(0)}ms`]].map(([k, v, c]) => <span key={k}><span style={{ ...caption, display: 'block', fontSize: 11 }}>{k}</span><span style={{ color: c || INK }}>{v}</span></span>)}
+                    {[['完成', `${s.done_rps.toFixed(0)}/s`], s.dup_rps > 0.01 ? ['重複', `${s.dup_rps.toFixed(1)}/s`, ACCENT] : [p.bot ? '擋下' : '丟棄', `${s.drop_rps.toFixed(1)}/s`, !p.bot && s.drop_rps > 0.01 && ACCENT], p.async ? ['等待', s.wait_ms >= 999000 ? '沒人做' : `${((s.wait_ms ?? 0) / 1000).toFixed(1)}s`, s.wait_ms >= 999000 && ACCENT] : ['延遲', `${s.avg_latency_ms.toFixed(0)}ms`]].map(([k, v, c]) => <span key={k}><span style={{ ...caption, display: 'block', fontSize: 11 }}>{k}</span><span style={{ color: c || INK }}>{v}</span></span>)}
                   </div>
                 </div>
               );
